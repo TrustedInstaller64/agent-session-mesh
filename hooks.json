@@ -1,0 +1,37 @@
+{
+  "agy-session-mesh": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "./bin/agy-session-mesh hook-start",
+        "timeout": 5
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "./bin/agy-session-mesh hook-prompt",
+        "timeout": 5
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "./bin/agy-session-mesh hook-stop",
+        "timeout": 5
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": ".*mesh_(fork_fix|merge_fork|send_peer).*|call_mcp_tool|invoke_subagent|write_file|edit_file|create_file|delete_file|replace_file_content|multi_replace_file_content|mcp_agy-fast_fast_apply_edits",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "./bin/agy-session-mesh hook-guard",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

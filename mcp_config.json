@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "mesh": {
+      "command": "/bin/sh",
+      "args": ["-c", "exec \"$0\" mcp-serve", "${PLUGIN_ROOT}/bin/agy-session-mesh"]
+    }
+  }
+}

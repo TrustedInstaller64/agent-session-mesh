@@ -1,0 +1,118 @@
+import Foundation
+
+public enum MCPToolSchemas {
+    private static let findingItemProperties: [String: [String: Any]] = [
+        "id": ["type": "string", "description": "问题编号（如 F1）"],
+        "severity": ["type": "string", "enum": ["critical", "major", "minor"]],
+        "category": ["type": "string", "description": "问题维度分类"],
+        "title": ["type": "string", "description": "问题标题"],
+        "file": ["type": "string", "description": "相对文件路径"],
+        "line": ["type": "string", "description": "行号或行区间"],
+        "why": ["type": "string", "description": "缺陷原因分析"],
+        "fix": ["type": "string", "description": "建议修复方案"]
+    ]
+
+    private static let findingsFieldSchema: [String: Any] = [
+        "type": "array",
+        "description": "结构化代码审查问题列表（非代码审查任务可省略）",
+        "items": [
+            "type": "object",
+            "properties": findingItemProperties
+        ] as [String: Any]
+    ]
+
+    private static let acceptanceFieldSchema: [String: Any] = [
+        "type": "array",
+        "description": "通用开发/重构任务的验收标准列表",
+        "items": ["type": "string"] as [String: Any]
+    ]
+
+    public static let definitions: [[String: Any]] = [
+        [
+            "name": "mesh_list_peers",
+            "description": "列出当前项目内活跃的同仓库会话（Peer）与 Fork 分支任务状态（含集群模式与 PR 进度）。",
+            "inputSchema": [
+                "type": "object",
+                "properties": [
+                    "workspacePath": ["type": "string", "description": "工作区路径（留空则使用当前工作目录）"],
+                    "includeCompletedForks": ["type": "boolean", "description": "是否包含已结案的 Fork 任务（默认 true）"]
+                ]
+            ]
+        ],
+        [
+            "name": "mesh_read_peer",
+            "description": "只读获取指定同项目 Peer 会话最新摘要，或指定 Fork 任务（jobId）的执行总结、复审/验收结论、Diff 统计与最近双向管道消息。",
+            "inputSchema": [
+                "type": "object",
+                "required": ["targetId"],
+                "properties": [
+                    "targetId": ["type": "string", "description": "目标会话 ID 或 Fork 任务 jobId（如 mf-xxxx）"],
+                    "maxChars": ["type": "integer", "description": "返回摘要最大字符数（默认 2400）"]
+                ]
+            ]
+        ],
+        [
+            "name": "mesh_fork_fix",
+            "description": "创建无损脏树快照与隔离 Git Worktree，派生显式 Fork 会话执行审查修复或通用开发/重构（支持 single/team/swarm/swarm-team/ultracode 四模集群与验收去重），验收通过后自动准备 PR 并通过实时管道唤醒主分支终审合入。",
+            "inputSchema": [
+                "type": "object",
+                "required": ["workspacePath"],
+                "properties": [
+                    "workspacePath": ["type": "string", "description": "目标 Git 仓库工作区路径"],
+                    "parentConversationId": ["type": "string", "description": "主会话 ID（可选，自动继承父会话上下文摘要）"],
+                    "title": ["type": "string", "description": "任务标题"],
+                    "goal": ["type": "string", "description": "任务目标描述"],
+                    "note": ["type": "string", "description": "补充要求或约束"],
+                    "taskKind": ["type": "string", "enum": ["review_fix", "general_fix", "feature", "refactor"], "description": "任务类型"],
+                    "clusterMode": ["type": "string", "enum": ["single", "team", "swarm", "swarm-team", "ultracode"], "description": "执行模式（默认 single；ultracode 与 swarm-team 自动复用内置 claude-verifier 强验收）"],
+                    "acceptanceCriteria": acceptanceFieldSchema,
+                    "skipExternalReview": ["type": "boolean", "description": "是否跳过外部 code-reviewer（未传时按 clusterMode 自动推导）"],
+                    "findings": findingsFieldSchema,
+                    "model": ["type": "string", "description": "可选模型 ID 或 orchestrator:<planner> 规格"],
+                    "modelLabel": ["type": "string", "description": "可选模型显示名称"],
+                    "projectId": ["type": "string", "description": "可选桌面端项目 ID"],
+                    "language": ["type": "string", "description": "语言 zh 或 en（默认 zh）"],
+                    "maxRounds": ["type": "integer", "description": "修复与验收最大轮数（1~3，默认 2）"],
+                    "autoMerge": ["type": "boolean", "description": "Fork 完成后是否自动合入主分支（默认 false，推荐交由主分支审阅后调用 mesh_merge_fork）"],
+                    "autoCreatePR": ["type": "boolean", "description": "验收通过后是否自动创建远端 PR 或本地 PR 分支并唤醒主分支（默认 true）"],
+                    "wait": ["type": "boolean", "description": "是否同步等待执行完毕（默认 false，后台执行并立即返回 jobId）"]
+                ]
+            ]
+        ],
+        [
+            "name": "mesh_send_peer",
+            "description": "双向实时直达通信管道（穿透运行中保留队列）：主分支可随时向运行中或空闲的 Fork 发送 directive/answer/sync；Fork 会话可向绑定的主分支（targetId: \"parent\"）实时发送 question/sync 并支持 waitReplySeconds 同步等待主分支答复。",
+            "inputSchema": [
+                "type": "object",
+                "required": ["message"],
+                "properties": [
+                    "targetId": ["type": "string", "description": "目标标识：主分支传 jobId（如 mf-xxxx）；Fork 会话传 \"parent\""],
+                    "jobId": ["type": "string", "description": "Fork 任务 ID（如 mf-xxxx）：主分支可作为 targetId 别名；桌面端显式 Fork 会话向 targetId=\"parent\" 发送时一并传入以在共享 MCP 进程中精确定位所属任务"],
+                    "message": ["type": "string", "description": "发送的正文内容"],
+                    "kind": ["type": "string", "enum": ["directive", "question", "answer", "sync"], "description": "消息类别（主→Fork 默认 directive，Fork→主 默认 question）"],
+                    "replyTo": ["type": "string", "description": "可选，回复对应的消息 ID（mp-xxxx）"],
+                    "delivery": ["type": "string", "enum": ["direct", "when_idle"], "description": "投递策略（默认 direct：运行中步间即时送达，空闲毫秒级唤醒）"],
+                    "waitReplySeconds": ["type": "integer", "description": "可选，同步等待对端 answer 回复的最长秒数（默认 0 异步立即返回，最大 300）"],
+                    "runReview": ["type": "boolean", "description": "对空闲 CLI Fork 追加修复后是否重跑验收（默认 true）"]
+                ]
+            ]
+        ],
+        [
+            "name": "mesh_merge_fork",
+            "description": "将已验收通过并经主分支审阅确认的 Fork PR 分支无损合入主分支/主工作区（或推送创建远端 PR），自动回收临时 Worktree。",
+            "inputSchema": [
+                "type": "object",
+                "required": ["jobId"],
+                "properties": [
+                    "jobId": ["type": "string", "description": "目标 Fork 任务 jobId"],
+                    "strategy": ["type": "string", "enum": ["auto", "merge", "pr", "patch"], "description": "合入策略"],
+                    "prTitle": ["type": "string", "description": "创建 PR 时的标题（可选）"],
+                    "prBody": ["type": "string", "description": "创建 PR 时的正文（可选）"],
+                    "baseBranch": ["type": "string", "description": "PR 目标基分支（可选）"],
+                    "keepWorktree": ["type": "boolean", "description": "完成后是否保留 Worktree 目录（默认 false）"],
+                    "force": ["type": "boolean", "description": "是否在未达 ready_to_merge 时强制合入（默认 false）"]
+                ]
+            ]
+        ]
+    ]
+}
