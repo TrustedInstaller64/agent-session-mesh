@@ -38,7 +38,7 @@ public enum SpawnTemplate {
         # 双向实时直达管道（主分支 ↔ Fork）
         - **主动请示 / 接口对齐**：如遇到架构/需求硬阻塞或需向主分支核实约束，直接调用 `mesh_send_peer(targetId: "parent", jobId: "\(job.jobId)", kind: "question", waitReplySeconds: 120, message: "你的具体问题")`——系统会立即穿透唤醒主分支并在当前步同步返回主分支答复；非阻塞进度告知可传 `mesh_send_peer(targetId: "parent", jobId: "\(job.jobId)", kind: "sync", waitReplySeconds: 0, message: "...")`。
         - **实时接收主分支指令**：执行途中若上下文出现 `[⚡ MESH-DIRECT-PIPE ...]`，说明主分支发来了实时纠偏或答复，请立即按此调整当前工作。
-        - **严禁越权**：禁止调用 `mesh_fork_fix` 或 `mesh_merge_fork`；也禁止向非主分支的第三方会话发送消息。
+        - **严禁越权**：禁止调用 `mesh_fork_fix`、`mesh_merge_fork` 或 `mesh_archive_fork`；禁止伪造其他任务的 `jobId` 或向非主分支的第三方会话发送消息。
 
         # 隔离边界与工程约束（硬红线）
         - **隔离工作树绝对路径**：`\(job.worktreePath)`（分支：`\(job.branchName)`）

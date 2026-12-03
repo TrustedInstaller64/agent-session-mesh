@@ -110,7 +110,21 @@ public enum MCPToolSchemas {
                     "prBody": ["type": "string", "description": "创建 PR 时的正文（可选）"],
                     "baseBranch": ["type": "string", "description": "PR 目标基分支（可选）"],
                     "keepWorktree": ["type": "boolean", "description": "完成后是否保留 Worktree 目录（默认 false）"],
-                    "force": ["type": "boolean", "description": "是否在未达 ready_to_merge 时强制合入（默认 false）"]
+                    "force": ["type": "boolean", "description": "是否在未达 ready_to_merge 时强制合入（默认 false）"],
+                    "archiveConversation": ["type": "boolean", "description": "合入完成后是否同时归档对应的 Fork 分支对话（默认 false）"]
+                ]
+            ]
+        ],
+        [
+            "name": "mesh_archive_fork",
+            "description": "将已完成任务的 Fork 分支对话（及派生子会话）归档以保持左侧列表整洁，支持单任务归档或按工作区批量归档已结案分支。",
+            "inputSchema": [
+                "type": "object",
+                "properties": [
+                    "jobId": ["type": "string", "description": "目标 Fork 任务 jobId 或 forkConversationId（与 allCompleted 二选一）"],
+                    "allCompleted": ["type": "boolean", "description": "是否批量归档所有已结案（merged/pr_created/failed/canceled）的 Fork 分支对话（默认 false）"],
+                    "workspacePath": ["type": "string", "description": "批量归档时限定的工作区路径（可选）"],
+                    "force": ["type": "boolean", "description": "单任务归档时是否允许强制归档 ready_to_merge / needs_attention 状态的分支对话（默认 false）"]
                 ]
             ]
         ]

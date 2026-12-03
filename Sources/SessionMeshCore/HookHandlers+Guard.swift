@@ -37,10 +37,10 @@ extension HookHandlers {
             rootConversationId: input.rootConversationId
         )
 
-        // 1. 严禁 Fork 会话及其子工兵调用递归派生或越权合入
-        for forbidden in ["mesh_fork_fix", "mesh_merge_fork"] where targetName.contains(forbidden) {
+        // 1. 严禁 Fork 会话及其子工兵调用递归派生、越权合入或越权归档
+        for forbidden in ["mesh_fork_fix", "mesh_merge_fork", "mesh_archive_fork"] where targetName.contains(forbidden) {
             guard inFork else { return allowResponse }
-            let reason = "[agy-session-mesh] Fork 隔离会话禁止调用 \(forbidden)；请在当前隔离工作树内完成开发与验证，PR 审阅与合入由主分支统一裁决。"
+            let reason = "[agy-session-mesh] Fork 隔离会话禁止调用 \(forbidden)；请在当前隔离工作树内完成开发与验证，PR 审阅、合入与归档由主分支统一裁决。"
             return encodeJSON(["decision": "deny", "reason": reason])
         }
 
@@ -126,7 +126,7 @@ extension HookHandlers {
         endpointConfig: ConversationAPI.EndpointConfig? = nil
     ) -> ForkJobRecord? {
         let store = ForkJobStore(fileURL: forkJobsURL)
-        let activeJobs = store.loadAll().filter { !$0.state.isTerminal && !$0.worktreePath.isEmpty }
+        let activeJobs = store.loadAll().filter { !$0.state.isTerminal }
         guard !activeJobs.isEmpty else { return nil }
 
         let cid = input.conversationId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -156,6 +156,7 @@ extension HookHandlers {
         if let cwd = input.effectiveWorkspace, !cwd.isEmpty {
             let resolvedCwd = canonicalPath(cwd)
             if let byCwd = activeJobs.first(where: {
+                guard !$0.worktreePath.isEmpty else { return false }
                 let wt = canonicalPath($0.worktreePath)
                 return resolvedCwd == wt || resolvedCwd.hasPrefix(wt + "/")
             }) {
@@ -181,6 +182,13 @@ extension HookHandlers {
         guard let target = toolCall.peerTargetId?.trimmingCharacters(in: .whitespacesAndNewlines),
               !target.isEmpty else {
             return false
+        }
+        if let explicitJobId = toolCall.peerJobId?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !explicitJobId.isEmpty,
+           explicitJobId.lowercased() != "parent" {
+            guard let job = owningJob, explicitJobId == job.jobId else {
+                return false
+            }
         }
         if target.lowercased() == "parent" {
             return true

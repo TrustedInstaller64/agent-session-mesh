@@ -10,14 +10,19 @@ public enum SessionMeshCLI {
       agy-session-mesh fork-fix [--input-json <path|->] [--workspace <path>] [--goal <text>] [--task-kind <k>] [--cluster-mode <m>] [--wait]
       agy-session-mesh run-job --job-id <id>
       agy-session-mesh send [--job-id <id> | --target-id <id>] [--message <text>] [--kind <k>] [--reply-to <msgId>] [--delivery direct|when_idle] [--wait-reply <sec>] [--no-review] [--monitor-only]
-      agy-session-mesh merge --job-id <id> [--strategy auto|merge|pr|patch] [--pr-title <t>] [--keep-worktree] [--force]
+      agy-session-mesh merge --job-id <id> [--strategy auto|merge|pr|patch] [--pr-title <t>] [--keep-worktree] [--force] [--archive]
+      agy-session-mesh archive [--job-id <id> | --all-completed] [--workspace <path>] [--cid <cid>] [--force]
       agy-session-mesh notify-parent --job-id <id> [--mark-reported] [--send-ls]
-      agy-session-mesh cancel --job-id <id>
+      agy-session-mesh cancel --job-id <id> [--archive]
       agy-session-mesh status [--job-id <id>] [--cid <cid>] [--workspace <path>] [--json]
       agy-session-mesh hook-start | hook-prompt | hook-stop | hook-guard
     """
 
-    public static func run(arguments: [String]) -> Int32 {
+    public static func run(
+        arguments: [String],
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        runner: ForkFixRunner? = nil
+    ) -> Int32 {
         Shell.enableDatalessMaterialization()
         guard let cmd = arguments.first else {
             print(usage)
@@ -43,19 +48,21 @@ public enum SessionMeshCLI {
         case "hook-start", "hook-prompt", "hook-stop", "hook-guard":
             return runHook(command: cmd)
         case "fork-fix":
-            return runForkFix(rest)
+            return runForkFix(rest, runner: runner)
         case "run-job":
-            return runJobWorker(rest)
+            return runJobWorker(rest, runner: runner)
         case "send":
-            return runSend(rest)
+            return runSend(rest, environment: environment, runner: runner)
         case "merge":
-            return runMerge(rest)
+            return runMerge(rest, runner: runner)
+        case "archive":
+            return runArchive(rest, environment: environment, runner: runner)
         case "notify-parent":
-            return runNotifyParent(rest)
+            return runNotifyParent(rest, runner: runner)
         case "cancel":
-            return runCancel(rest)
+            return runCancel(rest, runner: runner)
         case "status":
-            return runStatus(rest)
+            return runStatus(rest, store: runner?.store)
         default:
             writeErr("Unknown command: \(cmd)\n\(usage)")
             return 1
@@ -133,7 +140,9 @@ public enum SessionMeshCLI {
     }
 
     private static let booleanFlags: Set<String> = [
-        "dry-run", "check", "wait", "no-review", "keep-worktree", "force", "auto-merge", "auto-pr", "json", "monitor-only", "mark-reported", "send-ls"
+        "dry-run", "check", "wait", "no-review", "keep-worktree", "force",
+        "auto-merge", "auto-pr", "json", "monitor-only", "mark-reported", "send-ls",
+        "archive", "all-completed"
     ]
 
     static func parseFlags(_ args: [String]) -> (values: [String: String], booleans: Set<String>) {

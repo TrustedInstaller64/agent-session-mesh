@@ -19,6 +19,10 @@ public enum AppPaths {
         runtimeRoot.appendingPathComponent("bin", isDirectory: true)
     }
 
+    public static var headlessBinDirectory: URL {
+        runtimeRoot.appendingPathComponent("headless-bin", isDirectory: true)
+    }
+
     public static var installedBinaryURL: URL {
         binDirectory.appendingPathComponent("agy-session-mesh")
     }
@@ -88,7 +92,10 @@ public enum AppPaths {
 
     public static func ensureRuntimeDirectories() throws {
         let fm = FileManager.default
-        let dirs = [runtimeRoot, binDirectory, stateDirectory, patchesDirectory, pipesDirectory, worktreesDirectory, backupDirectory, logDirectory]
+        let dirs = [
+            runtimeRoot, binDirectory, headlessBinDirectory, stateDirectory,
+            patchesDirectory, pipesDirectory, worktreesDirectory, backupDirectory, logDirectory
+        ]
         for dir in dirs {
             try fm.createDirectory(
                 at: dir,

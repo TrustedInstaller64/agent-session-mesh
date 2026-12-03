@@ -49,24 +49,64 @@ public enum Shell {
         return env
     }
 
-    /// 无头子进程专用环境：设置 BROWSER=/usr/bin/true 并在 PATH 最前注入空操作 open/xdg-open 垫片，物理阻断后台审查子进程唤醒浏览器弹窗。
-    public static func headlessNoBrowserEnvironment(overrides: [String: String] = [:]) -> [String: String] {
-        let shimDir = URL(fileURLWithPath: "/tmp/agy-session-mesh-headless-bin", isDirectory: true)
-        let fm = FileManager.default
-        try? fm.createDirectory(at: shimDir, withIntermediateDirectories: true)
-        let shimContent = "#!/bin/sh\nexit 0\n"
-        for name in ["open", "xdg-open"] {
-            let scriptURL = shimDir.appendingPathComponent(name)
-            if !fm.isExecutableFile(atPath: scriptURL.path) {
-                try? shimContent.write(to: scriptURL, atomically: true, encoding: .utf8)
-                try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
-            }
-        }
+    /// 无头子进程专用环境：在私有 0700 runtimeRoot/headless-bin 注入经防篡改校验的 open/xdg-open 垫片，并设置 BROWSER=/usr/bin/true。
+    public static func headlessNoBrowserEnvironment(
+        overrides: [String: String] = [:],
+        shimDirectory: URL = AppPaths.headlessBinDirectory
+    ) -> [String: String] {
+        ensurePrivateHeadlessShims(in: shimDirectory)
         var env = defaultEnvironment(overrides: overrides)
         let existingPath = env["PATH"] ?? ""
-        env["PATH"] = existingPath.isEmpty ? shimDir.path : "\(shimDir.path):\(existingPath)"
-        env["BROWSER"] = "/usr/bin/true"
+        env["PATH"] = existingPath.isEmpty ? shimDirectory.path : "\(shimDirectory.path):\(existingPath)"
+        if overrides["BROWSER"] == nil {
+            env["BROWSER"] = "/usr/bin/true"
+        }
         return env
+    }
+
+    private static func ensurePrivateHeadlessShims(in shimDir: URL) {
+        let fm = FileManager.default
+        let rootDir = shimDir.deletingLastPathComponent()
+        try? fm.createDirectory(at: rootDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        var dirStat = stat()
+        if Darwin.lstat(shimDir.path, &dirStat) == 0, (dirStat.st_mode & S_IFMT) != S_IFDIR {
+            _ = Darwin.unlink(shimDir.path)
+        }
+        try? fm.createDirectory(at: shimDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let dirFd = Darwin.open(shimDir.path, O_RDONLY | O_NOFOLLOW | O_DIRECTORY | O_CLOEXEC)
+        if dirFd >= 0 {
+            _ = Darwin.fchmod(dirFd, 0o700)
+            _ = Darwin.close(dirFd)
+        }
+        let expected = Data("#!/bin/sh\nexit 0\n".utf8)
+        for name in ["open", "xdg-open"] {
+            let scriptURL = shimDir.appendingPathComponent(name)
+            if !isValidHeadlessShim(at: scriptURL.path, expected: expected) {
+                var itemStat = stat()
+                if Darwin.lstat(scriptURL.path, &itemStat) == 0, (itemStat.st_mode & S_IFMT) == S_IFDIR {
+                    try? fm.removeItem(at: scriptURL)
+                }
+                try? AtomicFile.write(expected, to: scriptURL, filePermissions: 0o700, directoryPermissions: 0o700)
+            }
+        }
+    }
+
+    private static func isValidHeadlessShim(at path: String, expected: Data) -> Bool {
+        let fd = Darwin.open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { return false }
+        defer { _ = Darwin.close(fd) }
+        var st = stat()
+        guard Darwin.fstat(fd, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG,
+              st.st_uid == Darwin.geteuid(),
+              (st.st_mode & 0o777) == 0o700,
+              Int(st.st_size) == expected.count else {
+            return false
+        }
+        var buf = [UInt8](repeating: 0, count: expected.count + 1)
+        let n = Darwin.read(fd, &buf, buf.count)
+        guard n == expected.count else { return false }
+        return Data(buf.prefix(n)) == expected
     }
 
     public static func resolveExecutable(

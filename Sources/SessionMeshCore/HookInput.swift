@@ -32,6 +32,7 @@ public struct HookToolCall: Equatable {
     public let subagentType: String?
     public let targetPaths: [String]
     public let peerTargetId: String?
+    public let peerJobId: String?
     public let peerKind: String?
 
     public init(
@@ -41,6 +42,7 @@ public struct HookToolCall: Equatable {
         subagentType: String? = nil,
         targetPaths: [String] = [],
         peerTargetId: String? = nil,
+        peerJobId: String? = nil,
         peerKind: String? = nil
     ) {
         self.id = id
@@ -49,6 +51,7 @@ public struct HookToolCall: Equatable {
         self.subagentType = subagentType
         self.targetPaths = targetPaths
         self.peerTargetId = peerTargetId
+        self.peerJobId = peerJobId
         self.peerKind = peerKind
     }
 }
@@ -103,31 +106,20 @@ public struct HookInput: Equatable {
             let subType = (args?["TypeName"] as? String)
                 ?? (args?["typeName"] as? String)
                 ?? (args?["subagent_type"] as? String)
-            let (peerTarget, peerKind) = Self.extractPeerMeta(from: args)
+            let (peerTarget, peerJob, peerKind) = Self.extractPeerMeta(from: args)
             let paths = Self.extractTargetPaths(from: args, fallbackCwd: fallbackCwd)
             self.toolCall = HookToolCall(
-                id: tc["id"] as? String,
-                name: name,
-                nestedToolName: nested,
-                subagentType: subType,
-                targetPaths: paths,
-                peerTargetId: peerTarget,
-                peerKind: peerKind
+                id: tc["id"] as? String, name: name, nestedToolName: nested, subagentType: subType,
+                targetPaths: paths, peerTargetId: peerTarget, peerJobId: peerJob, peerKind: peerKind
             )
         } else if let legacyTool = obj["tool_name"] as? String {
             let args = Self.extractToolArgs(from: obj)
-            let nested = (args?["ToolName"] as? String)
-                ?? (args?["toolName"] as? String)
-                ?? (args?["tool_name"] as? String)
-            let (peerTarget, peerKind) = Self.extractPeerMeta(from: args)
+            let nested = (args?["ToolName"] as? String) ?? (args?["toolName"] as? String) ?? (args?["tool_name"] as? String)
+            let (peerTarget, peerJob, peerKind) = Self.extractPeerMeta(from: args)
             let paths = Self.extractTargetPaths(from: args, fallbackCwd: fallbackCwd)
             self.toolCall = HookToolCall(
-                id: nil,
-                name: legacyTool,
-                nestedToolName: nested,
-                targetPaths: paths,
-                peerTargetId: peerTarget,
-                peerKind: peerKind
+                id: nil, name: legacyTool, nestedToolName: nested,
+                targetPaths: paths, peerTargetId: peerTarget, peerJobId: peerJob, peerKind: peerKind
             )
         } else {
             self.toolCall = nil
@@ -225,13 +217,14 @@ public struct HookInput: Equatable {
         return expanded
     }
 
-    private static func extractPeerMeta(from args: [String: Any]?) -> (String?, String?) {
-        guard let args else { return (nil, nil) }
+    private static func extractPeerMeta(from args: [String: Any]?) -> (String?, String?, String?) {
+        guard let args else { return (nil, nil, nil) }
         var containers: [[String: Any]] = [args]
         if let nested = extractToolArgs(from: args) {
             containers.append(nested)
         }
         var target: String?
+        var jobId: String?
         var kind: String?
         for box in containers {
             if target == nil {
@@ -239,12 +232,16 @@ public struct HookInput: Equatable {
                 let cleaned = raw?.trimmingCharacters(in: .whitespacesAndNewlines)
                 if cleaned?.isEmpty == false { target = cleaned }
             }
+            if jobId == nil {
+                let cleaned = (box["jobId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                if cleaned?.isEmpty == false { jobId = cleaned }
+            }
             if kind == nil {
                 let raw = (box["kind"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                 if raw?.isEmpty == false { kind = raw }
             }
         }
-        return (target, kind)
+        return (target, jobId, kind)
     }
 
     public init(

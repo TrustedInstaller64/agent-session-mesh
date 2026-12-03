@@ -34,45 +34,46 @@ extension ForkFixRunner {
             throw WorktreeError.gitFailed("缺少必需参数 targetId 或 message")
         }
 
+        let cleanCallerRole = callerRole?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
         let cleanCallerCid = callerCid?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let isForkCaller = (callerRole == "fork")
-            || trimmedTarget.lowercased() == "parent"
-            || (!cleanCallerCid.isEmpty && store.loadAll().contains {
-                $0.forkConversationId == cleanCallerCid || ($0.descendantConversationIds?.contains(cleanCallerCid) == true)
-            })
+        let cleanCallerJobId = callerJobId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let isParentTarget = (trimmedTarget.lowercased() == "parent")
+        let allJobs = store.loadAll()
+        let cidMatchedJob: ForkJobRecord? = cleanCallerCid.isEmpty ? nil : allJobs.first(where: {
+            $0.forkConversationId == cleanCallerCid || ($0.descendantConversationIds?.contains(cleanCallerCid) == true)
+        })
+        let isForkCaller = (cleanCallerRole == "fork") || isParentTarget || (cidMatchedJob != nil)
 
         if isForkCaller {
-            let boundJob: ForkJobRecord? = {
-                if let jid = callerJobId?.trimmingCharacters(in: .whitespacesAndNewlines), !jid.isEmpty,
-                   let found = store.get(jobId: jid) {
-                    return found
-                }
-                if !cleanCallerCid.isEmpty {
-                    let all = store.loadAll()
-                    if let hit = all.first(where: {
-                        $0.forkConversationId == cleanCallerCid || ($0.descendantConversationIds?.contains(cleanCallerCid) == true)
-                    }) {
-                        return hit
-                    }
-                }
-                if trimmedTarget.lowercased() != "parent", let byId = store.get(jobId: trimmedTarget) {
-                    return byId
-                }
-                return nil
-            }()
+            if !cleanCallerRole.isEmpty && cleanCallerRole != "fork" {
+                throw WorktreeError.gitFailed("非 Fork 会话（role=\(cleanCallerRole)）禁止向 targetId=\"parent\" 发送消息")
+            }
+            if !cleanCallerCid.isEmpty && cidMatchedJob == nil {
+                throw WorktreeError.gitFailed("当前会话（\(cleanCallerCid)）未匹配到任何已登记的 Fork 任务，拒绝发送")
+            }
             let resolvedJob: ForkJobRecord
-            if let direct = boundJob {
-                resolvedJob = direct
-            } else if trimmedTarget.lowercased() == "parent" {
-                let activeParentBound = store.loadAll().filter {
-                    $0.state.isActive && ($0.parentConversationId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            if let cidJob = cidMatchedJob {
+                if !cleanCallerJobId.isEmpty && cleanCallerJobId.lowercased() != "parent" && cleanCallerJobId != cidJob.jobId {
+                    throw WorktreeError.gitFailed("传入的 jobId (\(cleanCallerJobId)) 与当前 Fork 会话绑定任务 (\(cidJob.jobId)) 不一致")
                 }
-                if activeParentBound.count == 1 {
-                    resolvedJob = activeParentBound[0]
-                } else if activeParentBound.count > 1 {
-                    throw WorktreeError.gitFailed("检测到多个活跃 Fork 任务，调用 mesh_send_peer(targetId: \"parent\") 时请一并传入 jobId: \"mf-xxxx\"")
+                resolvedJob = cidJob
+            } else if !cleanCallerJobId.isEmpty && cleanCallerJobId.lowercased() != "parent" {
+                guard let byJobId = store.get(jobId: cleanCallerJobId) else {
+                    throw WorktreeError.gitFailed("未找到指定的 Fork 任务：\(cleanCallerJobId)")
+                }
+                resolvedJob = byJobId
+            } else if !isParentTarget, let byId = store.get(jobId: trimmedTarget) {
+                resolvedJob = byId
+            } else if isParentTarget {
+                let nonTerminalParentBound = allJobs.filter {
+                    !$0.state.isTerminal && ($0.parentConversationId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                }
+                if nonTerminalParentBound.count == 1 {
+                    resolvedJob = nonTerminalParentBound[0]
+                } else if nonTerminalParentBound.count > 1 {
+                    throw WorktreeError.gitFailed("检测到多个活跃 Fork 任务（含未结案分支），调用 mesh_send_peer(targetId: \"parent\") 时请一并传入 jobId: \"mf-xxxx\"")
                 } else {
-                    throw WorktreeError.gitFailed("未定位到当前 Fork 会话绑定的任务记录")
+                    throw WorktreeError.gitFailed("未定位到当前 Fork 会话绑定的非终态任务记录")
                 }
             } else {
                 throw WorktreeError.gitFailed("未定位到当前 Fork 会话绑定的任务记录")

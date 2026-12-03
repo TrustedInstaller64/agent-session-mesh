@@ -63,7 +63,7 @@ public final class ForkFixRunner {
         let jobId = "mf-\(String(UUID().uuidString.prefix(8)).lowercased())"
         let items = req.findings ?? []
         let resolvedKind = req.taskKind ?? (items.isEmpty ? .generalFix : .reviewFix)
-        if resolvedKind == .reviewFix && !items.isEmpty {
+        if !items.isEmpty {
             try Self.validateFindingsBelongToWorkspace(items, workspacePath: ws, projectRoot: projectRoot)
         }
         let resolvedCluster = req.clusterMode ?? .single

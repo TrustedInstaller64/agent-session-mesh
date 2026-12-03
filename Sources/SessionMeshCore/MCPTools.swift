@@ -26,6 +26,8 @@ public enum MCPTools {
             return handleSendPeer(arguments, server: server)
         case "mesh_merge_fork":
             return handleMergeFork(arguments, server: server)
+        case "mesh_archive_fork":
+            return handleArchiveFork(arguments, server: server)
         default:
             return ExecutionOutcome(text: "未知工具：\(name)", isError: true)
         }
@@ -59,6 +61,8 @@ public enum MCPTools {
             "forkJobs": forks.prefix(12).map {
                 [
                     "jobId": $0.jobId,
+                    "forkConversationId": $0.forkConversationId ?? "",
+                    "conversationArchived": $0.conversationArchived ?? false,
                     "state": $0.state.rawValue,
                     "taskKind": $0.effectiveTaskKind.rawValue,
                     "clusterMode": $0.effectiveClusterMode.rawValue,
@@ -116,7 +120,7 @@ public enum MCPTools {
               !ws.isEmpty else {
             return ExecutionOutcome(text: "缺少必需参数 workspacePath", isError: true)
         }
-        if server.environment["AGY_SESSION_MESH_ROLE"] == "fork" {
+        if isForkCaller(server) {
             return ExecutionOutcome(text: "Fork 隔离会话禁止递归调用 mesh_fork_fix", isError: true)
         }
         var findings: [ReviewFindingItem] = []
@@ -180,9 +184,20 @@ public enum MCPTools {
         guard !rawTarget.isEmpty, !msg.isEmpty else {
             return ExecutionOutcome(text: "缺少必需参数 targetId/jobId 或 message", isError: true)
         }
-        let effectiveCallerJobId = !explicitJobId.isEmpty
-            ? explicitJobId
-            : server.environment["AGY_SESSION_MESH_JOB_ID"]
+        let envJobId = (server.environment["AGY_SESSION_MESH_JOB_ID"] ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !envJobId.isEmpty,
+           !explicitJobId.isEmpty,
+           explicitJobId.lowercased() != "parent",
+           explicitJobId != envJobId {
+            return ExecutionOutcome(
+                text: "传入的 jobId (\(explicitJobId)) 与当前绑定任务 (\(envJobId)) 冲突，拒绝跨任务伪造",
+                isError: true
+            )
+        }
+        let effectiveCallerJobId: String? = !envJobId.isEmpty
+            ? envJobId
+            : (!explicitJobId.isEmpty ? explicitJobId : nil)
         let kind = (args["kind"] as? String).flatMap { DirectPipeMessageKind(rawValue: $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) }
         let delivery = (args["delivery"] as? String).flatMap { DirectPipeDelivery(rawValue: $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) } ?? .direct
         let replyTo = (args["replyTo"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -209,45 +224,5 @@ public enum MCPTools {
         } catch {
             return ExecutionOutcome(text: error.localizedDescription, isError: true)
         }
-    }
-
-    private static func handleMergeFork(_ args: [String: Any], server: MCPServer) -> ExecutionOutcome {
-        if server.environment["AGY_SESSION_MESH_ROLE"] == "fork" {
-            return ExecutionOutcome(text: "Fork 隔离会话禁止调用 mesh_merge_fork", isError: true)
-        }
-        guard let jobId = (args["jobId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !jobId.isEmpty else {
-            return ExecutionOutcome(text: "缺少必需参数 jobId", isError: true)
-        }
-        do {
-            let merged = try server.runner.mergeJob(
-                jobId: jobId,
-                strategy: (args["strategy"] as? String) ?? "auto",
-                prTitle: args["prTitle"] as? String,
-                prBody: args["prBody"] as? String,
-                baseBranch: args["baseBranch"] as? String,
-                keepWorktree: (args["keepWorktree"] as? Bool) ?? false,
-                force: (args["force"] as? Bool) ?? false
-            )
-            return encodeEncodable(merged)
-        } catch {
-            return ExecutionOutcome(text: error.localizedDescription, isError: true)
-        }
-    }
-
-    private static func encodeEncodable<T: Encodable>(_ value: T) -> ExecutionOutcome {
-        guard let data = try? MeshJSON.makeEncoder(pretty: true).encode(value),
-              let text = String(data: data, encoding: .utf8) else {
-            return ExecutionOutcome(text: "{}", isError: false)
-        }
-        return ExecutionOutcome(text: text, isError: false)
-    }
-
-    private static func jsonOutcome(_ obj: [String: Any]) -> ExecutionOutcome {
-        guard let data = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]),
-              let text = String(data: data, encoding: .utf8) else {
-            return ExecutionOutcome(text: "{}", isError: false)
-        }
-        return ExecutionOutcome(text: text, isError: false)
     }
 }

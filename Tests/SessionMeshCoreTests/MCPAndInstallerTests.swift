@@ -32,7 +32,7 @@ struct MCPAndInstallerTests {
         let listResp = server.handleMessage(["jsonrpc": "2.0", "id": 1, "method": "tools/list"])
         let tools = ((listResp?["result"] as? [String: Any])?["tools"] as? [[String: Any]]) ?? []
         let names = Set(tools.compactMap { $0["name"] as? String })
-        #expect(names == ["mesh_list_peers", "mesh_read_peer", "mesh_fork_fix", "mesh_send_peer", "mesh_merge_fork"])
+        #expect(names == ["mesh_list_peers", "mesh_read_peer", "mesh_fork_fix", "mesh_send_peer", "mesh_merge_fork", "mesh_archive_fork"])
 
         // 2. AGY_CODE_REVIEW_NO_MCP=1 返回空工具列表
         let noopServer = MCPServer(binaryPath: "/bin/echo", runner: runner, rosterURL: rosterURL, environment: ["AGY_CODE_REVIEW_NO_MCP": "1"])
