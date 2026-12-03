@@ -8,7 +8,8 @@ extension ForkFixRunner {
         prBody: String? = nil,
         baseBranch: String? = nil,
         keepWorktree: Bool = false,
-        force: Bool = false
+        force: Bool = false,
+        archiveConversation: Bool = false
     ) throws -> ForkJobRecord {
         Shell.enableDatalessMaterialization()
         guard let job = store.get(jobId: jobId) else {
@@ -26,17 +27,22 @@ extension ForkFixRunner {
             keepWorktree: keepWorktree,
             patchesDir: patchesDirectoryURL
         )
-        if job.executionMode != "gui",
-           let forkCid = job.forkConversationId, !forkCid.isEmpty,
+        var archivedNow = false
+        if (archiveConversation || job.executionMode != "gui"),
            outcome.state == .merged || outcome.state == .prCreated {
-            ConversationAPI.archiveConversation(conversationId: forkCid, config: endpointProvider())
+            archivedNow = archiveJobConversationsIfPossible(job: job)
         }
+        let now = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970))
         return try store.update(jobId: jobId) {
             $0.state = outcome.state
             $0.diffStat = outcome.diffStat.isEmpty ? $0.diffStat : outcome.diffStat
             $0.prUrl = outcome.prUrl ?? $0.prUrl
             $0.prBranch = outcome.prBranch ?? $0.prBranch
             $0.patchPath = outcome.patchPath ?? $0.patchPath
+            if archivedNow {
+                $0.conversationArchived = true
+                $0.conversationArchivedAt = now
+            }
             $0.error = nil
             $0.workerPid = nil
             $0.childPid = nil
@@ -44,7 +50,10 @@ extension ForkFixRunner {
         } ?? job
     }
 
-    public func cancelJob(jobId: String) throws -> ForkJobRecord {
+    public func cancelJob(
+        jobId: String,
+        archiveConversation: Bool = false
+    ) throws -> ForkJobRecord {
         guard let job = store.get(jobId: jobId) else {
             throw WorktreeError.gitFailed("未找到 Fork 任务：\(jobId)")
         }
@@ -55,9 +64,9 @@ extension ForkFixRunner {
         if let workerPid = job.workerPid, workerPid > 1 {
             AgyStreamParser.terminateProcessTree(rootPid: workerPid)
         }
-        if job.executionMode != "gui",
-           let forkCid = job.forkConversationId, !forkCid.isEmpty {
-            ConversationAPI.archiveConversation(conversationId: forkCid, config: endpointProvider())
+        var archivedNow = false
+        if archiveConversation || job.executionMode != "gui" {
+            archivedNow = archiveJobConversationsIfPossible(job: job)
         }
         if !job.worktreePath.isEmpty {
             let repoRoot = ProjectIdentity.workingTreeRoot(for: job.workspacePath)
@@ -69,8 +78,13 @@ extension ForkFixRunner {
                 allowedRoot: worktreesRoot
             )
         }
+        let now = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970))
         return try store.update(jobId: jobId) {
             $0.state = .canceled
+            if archivedNow {
+                $0.conversationArchived = true
+                $0.conversationArchivedAt = now
+            }
             $0.workerPid = nil
             $0.childPid = nil
             $0.progress.append("任务已取消并清理隔离 Worktree")

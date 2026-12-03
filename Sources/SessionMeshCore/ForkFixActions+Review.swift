@@ -90,6 +90,7 @@ extension ForkFixRunner {
             args.append(contentsOf: ["--resume", cid])
         }
         args.append(contentsOf: cliModelArguments(for: job.model, forReview: false))
+        args = Self.mergingCLISettingsArguments(args, extraSettings: Self.headlessNoMCPSettings)
         args.append(contentsOf: [
             "--mode", "accept-edits",
             "--dangerously-skip-permissions",
@@ -97,7 +98,7 @@ extension ForkFixRunner {
             "--output-format", "stream-json",
             "--print=\(prompt)"
         ])
-        let env = Shell.defaultEnvironment(overrides: [
+        let env = Shell.headlessNoBrowserEnvironment(overrides: [
             "AGY_CODE_REVIEW_NO_MCP": "1",
             "AGY_SESSION_MESH_ROLE": "fork",
             "AGY_SESSION_MESH_JOB_ID": job.jobId
@@ -147,6 +148,7 @@ extension ForkFixRunner {
         func invokeReviewer(modelArgs: [String], timeoutSec: TimeInterval, idleSec: TimeInterval) -> AgyExecutionResult {
             var callArgs = ["--agent", "code-reviewer"]
             callArgs.append(contentsOf: modelArgs)
+            callArgs = Self.mergingCLISettingsArguments(callArgs, extraSettings: Self.headlessNoMCPSettings)
             callArgs.append(contentsOf: ["--sandbox", "--disable-slash-commands", "--output-format", "stream-json", "--print=\(reviewPrompt)"])
             return AgyStreamParser.runStreaming(
                 executable: agyExecutable,
@@ -200,67 +202,5 @@ extension ForkFixRunner {
             job = updated
         }
         return report
-    }
-
-    static func validateFindingsBelongToWorkspace(
-        _ items: [ReviewFindingItem],
-        workspacePath: String,
-        projectRoot: String
-    ) throws {
-        let fm = FileManager.default
-        let wsURL = URL(fileURLWithPath: workspacePath).standardizedFileURL.resolvingSymlinksInPath()
-        let rootURL = URL(fileURLWithPath: projectRoot).standardizedFileURL.resolvingSymlinksInPath()
-        let wsPath = wsURL.path
-        let rootPath = rootURL.path
-        let wsName = wsURL.lastPathComponent
-
-        var checkedFiles: [String] = []
-        var matchedCount = 0
-
-        for item in items {
-            var cleaned = item.file.trimmingCharacters(in: .whitespacesAndNewlines)
-            if cleaned.isEmpty || cleaned == "-" { continue }
-            if let colonIdx = cleaned.lastIndex(of: ":"), colonIdx > cleaned.startIndex {
-                let suffix = String(cleaned[cleaned.index(after: colonIdx)...])
-                if !suffix.isEmpty && suffix.allSatisfy({ $0.isNumber || $0 == "-" }) {
-                    cleaned = String(cleaned[..<colonIdx])
-                }
-            }
-            while cleaned.hasPrefix("./") {
-                cleaned = String(cleaned.dropFirst(2))
-            }
-            if cleaned.isEmpty { continue }
-            checkedFiles.append(cleaned)
-
-            if cleaned.hasPrefix("/") {
-                let resolved = URL(fileURLWithPath: cleaned).standardizedFileURL.resolvingSymlinksInPath().path
-                let insideWS = resolved == wsPath || resolved.hasPrefix(wsPath + "/")
-                let insideRoot = resolved == rootPath || resolved.hasPrefix(rootPath + "/")
-                if (insideWS || insideRoot), fm.fileExists(atPath: resolved) {
-                    matchedCount += 1
-                }
-                continue
-            }
-
-            let directWS = wsURL.appendingPathComponent(cleaned).standardizedFileURL.path
-            let directRoot = rootURL.appendingPathComponent(cleaned).standardizedFileURL.path
-            if fm.fileExists(atPath: directWS) || fm.fileExists(atPath: directRoot) {
-                matchedCount += 1
-                continue
-            }
-            if !wsName.isEmpty && cleaned.hasPrefix(wsName + "/") {
-                let stripped = String(cleaned.dropFirst(wsName.count + 1))
-                let strippedPath = wsURL.appendingPathComponent(stripped).standardizedFileURL.path
-                if fm.fileExists(atPath: strippedPath) {
-                    matchedCount += 1
-                }
-            }
-        }
-
-        if !checkedFiles.isEmpty && matchedCount == 0 {
-            throw WorktreeError.gitFailed(
-                "审查问题文件（如 \(checkedFiles[0])）均不存在于目标工作区 \(wsName)，疑似切换工作区后未重新审查，已阻断跨仓库创建 Fork。"
-            )
-        }
     }
 }
