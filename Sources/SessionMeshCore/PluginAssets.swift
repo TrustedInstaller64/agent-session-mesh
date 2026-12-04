@@ -6,7 +6,7 @@ public enum PluginAssets {
       "name": "agy-session-mesh",
       "displayName": "Antigravity Session Mesh",
       "version": "2.0.0",
-      "description": "Cross-session peer roster, aggressive Fork branch routing, bidirectional direct-pipe messaging, four-mode cluster orchestration, and Main-verified PR merge to main.",
+      "description": "Cross-session peer roster, aggressive Fork branch routing, bidirectional direct-pipe messaging, five-mode cluster orchestration, and Main-verified PR merge to main.",
       "logo": "assets/logo.svg",
       "author": {
         "name": "TrustedInstaller"
@@ -45,7 +45,7 @@ public enum PluginAssets {
         ],
         "PreToolUse": [
           {
-            "matcher": ".*mesh_(fork_fix|merge_fork|archive_fork|send_peer).*|call_mcp_tool|invoke_subagent|schedule|write_file|edit_file|create_file|delete_file|replace_file_content|multi_replace_file_content|mcp_agy-fast_fast_apply_edits",
+            "matcher": ".*mesh_(fork_fix|merge_fork|archive_fork|send_peer).*|call_mcp_tool|invoke_subagent|schedule|run_command|mcp_agy-fast_fast_run_checks|run_checks|write_file|edit_file|create_file|delete_file|replace_file_content|multi_replace_file_content|mcp_agy-fast_fast_apply_edits|apply_edits",
             "hooks": [
               {
                 "type": "command",
@@ -87,7 +87,7 @@ public enum PluginAssets {
     2. `派生隔离 Fork 分支（切换为其他模式）`
     3. `不派生 Fork，直接在当前主分支执行`
 
-    ## 2. 四模集群选型矩阵（传入 `mesh_fork_fix.clusterMode`）
+    ## 2. 五模集群选型矩阵（传入 `mesh_fork_fix.clusterMode`）
     - `single`：1~3 文件明确修复或独立小需求（外部 `code-reviewer` 复审）
     - `team`：模块职责分明、存在先后 DAG 依赖与点对点协作（外部 `code-reviewer` 复审）
     - `swarm`：多块高度平行的独立切片改造（外部 `code-reviewer` 复审）
@@ -110,7 +110,7 @@ public enum PluginAssets {
     public static let skillMarkdown = """
     ---
     name: session-mesh
-    description: Coordinate same-repo Antigravity sessions, dispatch isolated Git Worktree Fork branches with four-mode cluster orchestration and bidirectional direct-pipe messaging, and perform Main-verified PR merge to main.
+    description: Coordinate same-repo Antigravity sessions, dispatch isolated Git Worktree Fork branches with five-mode cluster orchestration and bidirectional direct-pipe messaging, and perform Main-verified PR merge to main.
     ---
 
     # Antigravity Session Mesh v2.0

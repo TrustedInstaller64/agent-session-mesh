@@ -25,22 +25,17 @@ extension ForkFixRunner {
         }
 
         let upper = evidence.uppercased()
-        let hasPass = upper.contains("VERDICT: PASS")
-            || upper.contains("VERDICT=PASS")
-            || upper.contains("FINAL VERDICT: PASS")
-            || upper.contains("\"FINAL_VERDICT\": \"PASS\"")
-            || upper.contains("\"FINAL_VERDICT\":\"PASS\"")
-        let hasFail = upper.contains("VERDICT: FAIL")
-            || upper.contains("VERDICT=FAIL")
-            || upper.contains("VERDICT: PARTIAL")
-            || upper.contains("VERDICT=PARTIAL")
-            || upper.contains("\"FINAL_VERDICT\": \"FAIL\"")
-            || upper.contains("\"FINAL_VERDICT\": \"PARTIAL\"")
-            || evidence.contains("Ultracode 实施阶段阻断")
+        let hasFail = Self.matchesBuiltInVerifierFailure(in: evidence, upper: upper)
+        let hasPass = Self.matchesBuiltInVerifierPass(in: upper)
 
         let report: ParsedReviewReport
-        if hasFail && !hasPass {
-            let reason = "内置 \(job.effectiveClusterMode.rawValue) claude-verifier 验收未达 PASS 门禁，保留隔离分支待继续修复或人工核查。"
+        if hasFail || !hasPass {
+            let reason = hasFail
+                ? "内置 \(job.effectiveClusterMode.rawValue) claude-verifier 验收检出失败或部分未达门禁（FAIL/PARTIAL），保留隔离分支待继续修复或人工核查。"
+                : "内置 \(job.effectiveClusterMode.rawValue) 未输出明确 VERDICT: PASS 验收结论（严格 Fail-Closed 拒绝放行），保留隔离分支待补齐验收。"
+            let whyDetail = job.fixSummary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? "验收输出为空或缺失 VERDICT: PASS 标记"
+                : Redaction.truncateTail(job.fixSummary, to: 220)
             report = ParsedReviewReport(
                 verdict: "REQUEST_CHANGES",
                 summary: reason,
@@ -49,18 +44,16 @@ extension ForkFixRunner {
                         id: "V1",
                         severity: "major",
                         category: "correctness",
-                        title: "内置 claude-verifier 未通过",
+                        title: hasFail ? "内置 claude-verifier 验收失败" : "缺失明确 VERDICT: PASS 验收结论",
                         file: commit.changedFiles.first ?? "",
                         line: "-",
-                        why: Redaction.truncate(job.fixSummary, to: 220),
-                        fix: "请解决内置 claude-verifier 报告的失败项并确认输出 VERDICT: PASS。"
+                        why: whyDetail,
+                        fix: "请解决内置 claude-verifier 报告的全部失败项，并在最终回复末尾明确输出 VERDICT: PASS。"
                     )
                 ]
             )
         } else {
-            let summaryText = hasPass
-                ? "已复用 \(job.effectiveClusterMode.rawValue) 内置 claude-verifier 终局验收结论（VERDICT: PASS），免跑外部重复 code-reviewer。"
-                : "已完成 \(job.effectiveClusterMode.rawValue) 集群闭环提交（无失败阻断标记），免跑外部重复 code-reviewer。"
+            let summaryText = "已复用 \(job.effectiveClusterMode.rawValue) 内置 claude-verifier 终局验收结论（VERDICT: PASS），免跑外部重复 code-reviewer。"
             report = ParsedReviewReport(verdict: "APPROVE", summary: summaryText, findings: [])
         }
 
@@ -90,7 +83,7 @@ extension ForkFixRunner {
             args.append(contentsOf: ["--resume", cid])
         }
         args.append(contentsOf: cliModelArguments(for: job.model, forReview: false))
-        args = Self.mergingCLISettingsArguments(args, extraSettings: Self.headlessNoMCPSettings)
+        args = Self.mergingCLISettingsArguments(args, extraSettings: Self.headlessForkSettings)
         args.append(contentsOf: [
             "--mode", "accept-edits",
             "--dangerously-skip-permissions",
@@ -99,7 +92,6 @@ extension ForkFixRunner {
             "--print=\(prompt)"
         ])
         let env = Shell.headlessNoBrowserEnvironment(overrides: [
-            "AGY_CODE_REVIEW_NO_MCP": "1",
             "AGY_SESSION_MESH_ROLE": "fork",
             "AGY_SESSION_MESH_JOB_ID": job.jobId
         ])
@@ -140,7 +132,8 @@ extension ForkFixRunner {
 
         let env = Shell.headlessNoBrowserEnvironment(overrides: [
             "AGY_CODE_REVIEW_NO_MCP": "1",
-            "AGY_SESSION_MESH_ROLE": "fork"
+            "AGY_SESSION_MESH_ROLE": "fork",
+            "AGY_SESSION_MESH_JOB_ID": job.jobId
         ])
         let currentJobId = job.jobId
         defer { _ = try? store.update(jobId: currentJobId) { $0.childPid = nil } }
@@ -202,5 +195,34 @@ extension ForkFixRunner {
             job = updated
         }
         return report
+    }
+
+    private static func matchesBuiltInVerifierFailure(in evidence: String, upper: String) -> Bool {
+        if evidence.contains("Ultracode 实施阶段阻断") { return true }
+        let plainTokens = [
+            "VERDICT: FAIL", "VERDICT=FAIL", "FINAL VERDICT: FAIL", "FINAL_VERDICT: FAIL",
+            "VERDICT: PARTIAL", "VERDICT=PARTIAL", "FINAL VERDICT: PARTIAL", "FINAL_VERDICT: PARTIAL",
+            "VERDICT: REQUEST_CHANGES", "VERDICT=REQUEST_CHANGES"
+        ]
+        if plainTokens.contains(where: { upper.contains($0) }) { return true }
+        guard let regex = try? NSRegularExpression(
+            pattern: "\"(?:FINAL_)?VERDICT\"\\s*:\\s*\"(?:FAIL|FAILED|PARTIAL|REQUEST_CHANGES|REJECT|BLOCKED)\""
+        ) else {
+            return false
+        }
+        let range = NSRange(upper.startIndex..<upper.endIndex, in: upper)
+        return regex.firstMatch(in: upper, range: range) != nil
+    }
+
+    private static func matchesBuiltInVerifierPass(in upper: String) -> Bool {
+        let plainTokens = [
+            "VERDICT: PASS", "VERDICT=PASS", "FINAL VERDICT: PASS", "FINAL_VERDICT: PASS"
+        ]
+        if plainTokens.contains(where: { upper.contains($0) }) { return true }
+        guard let regex = try? NSRegularExpression(pattern: "\"(?:FINAL_)?VERDICT\"\\s*:\\s*\"PASS\"") else {
+            return false
+        }
+        let range = NSRange(upper.startIndex..<upper.endIndex, in: upper)
+        return regex.firstMatch(in: upper, range: range) != nil
     }
 }

@@ -14,7 +14,7 @@
 2. `派生隔离 Fork 分支（切换为其他模式）`
 3. `不派生 Fork，直接在当前主分支执行`
 
-## 2. 四模集群选型矩阵（传入 `mesh_fork_fix.clusterMode`）
+## 2. 五模集群选型矩阵（传入 `mesh_fork_fix.clusterMode`）
 - `single`：1~3 文件明确修复或独立小需求（外部 `code-reviewer` 复审）
 - `team`：模块职责分明、存在先后 DAG 依赖与点对点协作（外部 `code-reviewer` 复审）
 - `swarm`：多块高度平行的独立切片改造（外部 `code-reviewer` 复审）

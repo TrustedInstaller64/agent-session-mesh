@@ -53,7 +53,7 @@ public enum MCPToolSchemas {
         ],
         [
             "name": "mesh_fork_fix",
-            "description": "创建无损脏树快照与隔离 Git Worktree，派生显式 Fork 会话执行审查修复或通用开发/重构（支持 single/team/swarm/swarm-team/ultracode 四模集群与验收去重），验收/异常结案后均通过双擎实时管道自动唤醒主分支。顶层主会话默认 wait:false 派发后请直接结束回合等待唤醒（严禁设 schedule timer 轮询）；若在 run_workflow 脚本内需同步拿结果请传 wait:true。",
+            "description": "创建无损脏树快照与隔离 Git Worktree，派生显式 Fork 会话执行审查修复或通用开发/重构（支持 single/team/swarm/swarm-team/ultracode 五模集群与验收去重），验收/异常结案后均通过双擎实时管道自动唤醒主分支。顶层主会话默认 wait:false 派发后请直接结束回合等待唤醒（严禁设 schedule timer 轮询）；若在 run_workflow 脚本内需同步拿结果请传 wait:true。",
             "inputSchema": [
                 "type": "object",
                 "required": ["workspacePath"],

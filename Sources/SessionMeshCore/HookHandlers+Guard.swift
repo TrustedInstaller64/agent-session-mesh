@@ -1,7 +1,7 @@
 import Foundation
 
 extension HookHandlers {
-    private static let writeTools: Set<String> = [
+    static let writeTools: Set<String> = [
         "write_file",
         "edit_file",
         "create_file",
@@ -10,6 +10,12 @@ extension HookHandlers {
         "multi_replace_file_content",
         "mcp_agy-fast_fast_apply_edits",
         "apply_edits"
+    ]
+
+    static let commandTools: Set<String> = [
+        "run_command",
+        "run_checks",
+        "mcp_agy-fast_fast_run_checks"
     ]
 
     public static func handleGuard(
@@ -70,24 +76,26 @@ extension HookHandlers {
             }
         }
 
-        // 4. 主工作区级联写保护（覆盖 Fork 主会话与所有集群派生子工兵）
-        if writeTools.contains(targetName) || targetName.hasSuffix("apply_edits") {
-            guard !tc.targetPaths.isEmpty,
-                  let job = owningJob,
-                  !job.worktreePath.isEmpty else {
-                return allowResponse
+        // 4. 主工作区级联写保护（覆盖 Fork 主会话、集群子工兵及 owningJob==nil 保守 Fail-Closed 与命令工具拦截）
+        if inFork {
+            if writeTools.contains(targetName) || targetName.hasSuffix("apply_edits") {
+                if let denyReason = checkForkFileWriteGuard(
+                    input: input,
+                    toolCall: tc,
+                    owningJob: owningJob,
+                    forkJobsURL: forkJobsURL
+                ) {
+                    return encodeJSON(["decision": "deny", "reason": denyReason])
+                }
             }
-            let resolvedWorkspace = canonicalPath(job.workspacePath)
-            let resolvedWorktree = canonicalPath(job.worktreePath)
-            for targetPath in tc.targetPaths {
-                let resolvedTarget = canonicalPath(targetPath)
-                let inWorkspace = (resolvedTarget == resolvedWorkspace)
-                    || resolvedTarget.hasPrefix(resolvedWorkspace + "/")
-                let inWorktree = (resolvedTarget == resolvedWorktree)
-                    || resolvedTarget.hasPrefix(resolvedWorktree + "/")
-                if inWorkspace && !inWorktree {
-                    let reason = "[agy-session-mesh] 当前处于隔离 Fork 会话（或其集群子工兵），严禁修改主工作区 \(job.workspacePath) 的文件（命中：\(targetPath)）；请改为修改隔离 Worktree 路径：\(job.worktreePath)"
-                    return encodeJSON(["decision": "deny", "reason": reason])
+            if commandTools.contains(targetName) || targetName.hasSuffix("run_checks") || !tc.commandInvocations.isEmpty {
+                if let denyReason = checkForkCommandWriteGuard(
+                    input: input,
+                    toolCall: tc,
+                    owningJob: owningJob,
+                    forkJobsURL: forkJobsURL
+                ) {
+                    return encodeJSON(["decision": "deny", "reason": denyReason])
                 }
             }
         }
@@ -185,69 +193,7 @@ extension HookHandlers {
         return nil
     }
 
-    private static func checkMainForkPollingSchedule(
-        input: HookInput,
-        toolCall: HookToolCall,
-        forkJobsURL: URL
-    ) -> String? {
-        guard let rawPrompt = toolCall.schedulePrompt?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !rawPrompt.isEmpty else {
-            return nil
-        }
-        let lowerPrompt = rawPrompt.lowercased()
-        let activeJobs = ForkJobStore(fileURL: forkJobsURL).loadAll().filter { $0.state.isActive }
-        guard !activeJobs.isEmpty else { return nil }
-
-        let cid = input.conversationId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let targetRoot = input.effectiveWorkspace.map { canonicalPath(ProjectIdentity.projectRoot(for: $0)) }
-        let relevant = activeJobs.filter { job in
-            if !cid.isEmpty && job.parentConversationId == cid { return true }
-            if let targetRoot, canonicalPath(job.projectRoot) == targetRoot { return true }
-            return false
-        }
-        guard !relevant.isEmpty else { return nil }
-
-        let mentionsJobId = relevant.contains { lowerPrompt.contains($0.jobId.lowercased()) }
-        let mentionsForkPolling = lowerPrompt.contains("mf-")
-            || lowerPrompt.contains("fork")
-            || lowerPrompt.contains("mesh_read_peer")
-            || lowerPrompt.contains("mesh_list_peers")
-        guard mentionsJobId || mentionsForkPolling else { return nil }
-
-        let ids = relevant.map(\.jobId).joined(separator: ", ")
-        return "[agy-session-mesh] 已拦截轮询定时器：活跃 Fork 任务（\(ids)）正在后台执行，遇到问题或完成验收后将通过内部实时管道自动唤醒本会话，无需设置 schedule 定时器反复读取。请直接向用户说明已派发 Fork 并立即结束当前回合等待自动唤醒（若在 run_workflow 脚本内需同步等待结果，请直接使用 mesh_fork_fix(wait: true)）。"
-    }
-
-    private static func isAllowedForkPeerSend(toolCall: HookToolCall, owningJob: ForkJobRecord?) -> Bool {
-        guard let target = toolCall.peerTargetId?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !target.isEmpty else {
-            return false
-        }
-        if let explicitJobId = toolCall.peerJobId?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !explicitJobId.isEmpty,
-           explicitJobId.lowercased() != "parent" {
-            guard let job = owningJob, explicitJobId == job.jobId else {
-                return false
-            }
-        }
-        if target.lowercased() == "parent" {
-            return true
-        }
-        guard let job = owningJob else { return false }
-        if let parentCid = job.parentConversationId?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !parentCid.isEmpty,
-           target == parentCid {
-            return true
-        }
-        if target == job.jobId,
-           let kind = toolCall.peerKind?.lowercased(),
-           ["question", "answer", "sync"].contains(kind) {
-            return true
-        }
-        return false
-    }
-
-    private static func cacheDescendant(cid: String, into jobId: String, store: ForkJobStore) {
+    static func cacheDescendant(cid: String, into jobId: String, store: ForkJobStore) {
         guard !cid.isEmpty else { return }
         _ = try? store.update(jobId: jobId) { job in
             if job.forkConversationId == cid { return }
@@ -260,7 +206,7 @@ extension HookHandlers {
         }
     }
 
-    private static func canonicalPath(_ rawPath: String) -> String {
+    static func canonicalPath(_ rawPath: String) -> String {
         let fm = FileManager.default
         let expanded: String
         if rawPath == "~" {

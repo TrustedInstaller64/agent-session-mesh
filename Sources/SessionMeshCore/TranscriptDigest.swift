@@ -87,16 +87,21 @@ public enum TranscriptDigest {
         }
 
         let lastUser = Redaction.sanitizeMultiline(userTurns.last ?? "", maxLength: 500)
-        let lastAssistant = Redaction.sanitizeMultiline(assistantTurns.last ?? "", maxLength: 900)
+        let assistantCap = max(900, min(max(900, maxChars - 400), 2400))
+        let lastAssistant = Redaction.sanitizeMultilineTail(assistantTurns.last ?? "", maxLength: assistantCap)
         var sections: [String] = []
         let recentUsers = userTurns.suffix(3).map { Redaction.sanitize($0, maxLength: 220) }.filter { !$0.isEmpty }
         if !recentUsers.isEmpty {
             sections.append("最近主会话诉求：\n" + recentUsers.map { "- \($0)" }.joined(separator: "\n"))
         }
         if !lastAssistant.isEmpty {
-            sections.append("主会话最新结论/约束：\n\(lastAssistant)")
+            let usedChars = sections.joined(separator: "\n\n").count
+            let headerPrefix = "主会话最新结论/约束：\n"
+            let remaining = max(200, maxChars - usedChars - headerPrefix.count - (sections.isEmpty ? 0 : 2))
+            let tailBoundedAssistant = Redaction.sanitizeMultilineTail(lastAssistant, maxLength: remaining)
+            sections.append(headerPrefix + tailBoundedAssistant)
         }
-        let digest = Redaction.sanitizeMultiline(sections.joined(separator: "\n\n"), maxLength: maxChars)
+        let digest = Redaction.sanitizeMultilineTail(sections.joined(separator: "\n\n"), maxLength: maxChars)
         return TranscriptSummary(
             conversationId: conversationId,
             latestUserGoal: lastUser,

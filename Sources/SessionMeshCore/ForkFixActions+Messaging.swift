@@ -100,15 +100,16 @@ extension ForkFixRunner {
                 replyTo: replyTo,
                 content: trimmedMsg
             )
-            pipeMsg = try pipeStore.enqueue(pipeMsg)
             let sentLS = ConversationAPI.deliverDirectPipeMessage(
                 pipeMsg,
                 displayTitle: "💬 Fork 实时消息 (\(job.jobId) · \(effectiveKind.rawValue))",
                 config: endpointProvider()
             )
             if sentLS {
-                pipeStore.markDeliveredViaLS(toCid: parentCid, msgId: pipeMsg.msgId)
+                pipeMsg.deliveredViaLS = true
+                pipeMsg.deliveredViaHookAt = Date()
             }
+            pipeMsg = try pipeStore.enqueue(pipeMsg)
             store.appendProgress(jobId: job.jobId, message: "⚡ [管道 fork→主 (\(effectiveKind.rawValue))] \(Redaction.clean(trimmedMsg, maxLength: 80))")
 
             var reply: DirectPipeMessage?
@@ -176,15 +177,16 @@ extension ForkFixRunner {
             replyTo: replyTo,
             content: trimmedMsg
         )
-        pipeMsg = try pipeStore.enqueue(pipeMsg)
         let sentLS = ConversationAPI.deliverDirectPipeMessage(
             pipeMsg,
             displayTitle: "⚡ 主分支实时消息 (\(job.jobId) · \(effectiveKind.rawValue))",
             config: endpointProvider()
         )
         if sentLS {
-            pipeStore.markDeliveredViaLS(toCid: targetCid, msgId: pipeMsg.msgId)
+            pipeMsg.deliveredViaLS = true
+            pipeMsg.deliveredViaHookAt = Date()
         }
+        pipeMsg = try pipeStore.enqueue(pipeMsg)
         store.appendProgress(jobId: job.jobId, message: "⚡ [管道 主→fork (\(effectiveKind.rawValue))] \(Redaction.clean(trimmedMsg, maxLength: 80))")
 
         return SendPeerOutcome(

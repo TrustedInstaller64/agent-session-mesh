@@ -26,6 +26,7 @@ public struct DirectPipeMessage: Codable, Equatable {
     public var createdAt: Date
     public var deliveredViaLS: Bool
     public var deliveredViaHookAt: Date?
+    public var isTerminalReport: Bool?
 
     public init(
         msgId: String = "mp-\(String(UUID().uuidString.prefix(8)).lowercased())",
@@ -39,7 +40,8 @@ public struct DirectPipeMessage: Codable, Equatable {
         content: String,
         createdAt: Date = Date(),
         deliveredViaLS: Bool = false,
-        deliveredViaHookAt: Date? = nil
+        deliveredViaHookAt: Date? = nil,
+        isTerminalReport: Bool? = nil
     ) {
         self.msgId = msgId
         self.jobId = jobId
@@ -53,6 +55,7 @@ public struct DirectPipeMessage: Codable, Equatable {
         self.createdAt = createdAt
         self.deliveredViaLS = deliveredViaLS
         self.deliveredViaHookAt = deliveredViaHookAt
+        self.isTerminalReport = isTerminalReport
     }
 }
 
@@ -95,12 +98,15 @@ public struct DirectPipeStore {
         }
     }
 
-    public func markDeliveredViaLS(toCid: String, msgId: String) {
+    public func markDeliveredViaLS(toCid: String, msgId: String, now: Date = Date()) {
         guard let url = mailboxURL(for: toCid) else { return }
         _ = try? FileLock.withExclusiveLock(at: url) {
             var list = readUnlocked(at: url)
             guard let idx = list.firstIndex(where: { $0.msgId == msgId }) else { return }
             list[idx].deliveredViaLS = true
+            if list[idx].deliveredViaHookAt == nil {
+                list[idx].deliveredViaHookAt = now
+            }
             try writeUnlocked(list, to: url)
         }
     }
@@ -129,7 +135,7 @@ public struct DirectPipeStore {
             var toInject: [DirectPipeMessage] = []
             var mutated = false
             for idx in list.indices {
-                guard list[idx].deliveredViaHookAt == nil else { continue }
+                guard !list[idx].deliveredViaLS, list[idx].deliveredViaHookAt == nil else { continue }
                 if !includeWhenIdle && list[idx].delivery == .whenIdle {
                     continue
                 }
@@ -220,7 +226,7 @@ public struct DirectPipeStore {
             let guidance: String
             if msg.fromRole == "fork" && msg.kind == .question {
                 guidance = "[请按智能分级自治协议立即通过 mesh_send_peer(targetId: \"\(msg.jobId)\", kind: \"answer\", replyTo: \"\(msg.msgId)\", message: \"...\") 秒回或请示用户后答复]"
-            } else if msg.fromRole == "fork" && msg.kind == .sync && (msg.content.contains("Pull Request") || msg.content.contains("Fork 分支") || msg.content.contains("Fork Execution")) {
+            } else if msg.fromRole == "fork" && msg.kind == .sync && (msg.isTerminalReport == true || hasTerminalReportHeader(msg.content)) {
                 guidance = "[Fork 结案结果报告已送达，请立即按报告指引核验合入或处理阻塞]"
             } else if msg.fromRole == "main" || msg.fromRole == "ui" {
                 guidance = "[来自主分支实时直达消息，请在当前隔离 Worktree 中立即按此调整或继续执行]"
@@ -229,6 +235,19 @@ public struct DirectPipeStore {
             }
             return "\(header)\n\(Redaction.sanitizeMultiline(msg.content, maxLength: 1800))\n\(guidance)"
         }.joined(separator: "\n\n")
+    }
+
+    public static func hasTerminalReportHeader(_ content: String) -> Bool {
+        let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prefixes = [
+            "【🌿 Fork 分支",
+            "【⚠️ Fork 分支",
+            "【✅ Fork 分支",
+            "[🌿 Fork Execution",
+            "[⚠️ Fork Execution",
+            "[✅ Fork Execution"
+        ]
+        return prefixes.contains { trimmed.hasPrefix($0) }
     }
 
     private func readUnlocked(at url: URL) -> [DirectPipeMessage] {

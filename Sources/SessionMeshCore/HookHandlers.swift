@@ -1,16 +1,4 @@
-import Darwin
 import Foundation
-
-public struct HookSessionRecord: Codable, Equatable {
-    public var sessionId: String
-    public var projectRoot: String
-    public var workDir: String?
-    public var title: String
-    public var lastSeen: Date
-    public var state: SessionState
-    public var isForkWorker: Bool
-    public var lastInjectedDigest: String?
-}
 
 public enum HookHandlers {
     public static let storeRetention: TimeInterval = 24 * 60 * 60
@@ -67,6 +55,9 @@ public enum HookHandlers {
         }()
 
         let workDir = input.effectiveWorkspace ?? ""
+        let allJobs = ForkJobStore(fileURL: forkJobsURL).loadAll()
+        let parentSessionId = resolveParentSessionId(input: input, sessionId: sessionId, jobs: allJobs)
+        let isSubagent = (parentSessionId != nil)
         let isFork = isForkSession(
             conversationId: sessionId,
             cwd: workDir.isEmpty ? nil : workDir,
@@ -83,6 +74,10 @@ public enum HookHandlers {
             let nextState: SessionState = (input.event == .stop) ? .idle : .running
             let titleCandidate = deriveTitle(input: input)
             records = updateRosterStore(at: rosterURL, logURL: logURL, now: now) { store in
+                if isSubagent {
+                    store.removeValue(forKey: sessionId)
+                    return
+                }
                 let existing = store[sessionId]
                 previousDigest = existing?.lastInjectedDigest
                 let title = titleCandidate.isEmpty ? (existing?.title ?? "") : titleCandidate
@@ -95,7 +90,8 @@ public enum HookHandlers {
                     lastSeen: now,
                     state: nextState,
                     isForkWorker: isFork || (existing?.isForkWorker ?? false),
-                    lastInjectedDigest: existing?.lastInjectedDigest
+                    lastInjectedDigest: existing?.lastInjectedDigest,
+                    parentSessionId: parentSessionId ?? existing?.parentSessionId
                 )
             }
         }
@@ -133,10 +129,11 @@ public enum HookHandlers {
         let pipeText = pipeMessages.isEmpty ? "" : DirectPipeStore.formatHookInjection(pipeMessages)
 
         var rosterText = ""
-        if !workDir.isEmpty {
+        if !workDir.isEmpty && !isSubagent {
             let projectRoot = ProjectIdentity.projectRoot(for: workDir)
+            let excludedIds = Self.knownNonMainSessionIds(from: allJobs)
             var mergedById: [String: Session] = [:]
-            for rec in records.values where !rec.title.isEmpty || rec.isForkWorker {
+            for rec in records.values where (!rec.title.isEmpty || rec.isForkWorker) && !excludedIds.contains(rec.sessionId) {
                 mergedById[rec.sessionId] = Session(
                     id: rec.sessionId,
                     title: rec.title,
@@ -144,16 +141,16 @@ public enum HookHandlers {
                     lastSeen: rec.lastSeen,
                     projectRoot: rec.projectRoot,
                     workDir: rec.workDir,
+                    parentSessionId: rec.parentSessionId,
                     isForkWorker: rec.isForkWorker
                 )
             }
-            let external = extraSessions?() ?? ConversationAPI.listConversations(now: now)
-            for ext in external where mergedById[ext.id] == nil {
+            let external = extraSessions?() ?? ConversationAPI.listConversations(config: endpointConfig ?? ConversationAPI.EndpointConfig.resolve(), now: now)
+            for ext in external where mergedById[ext.id] == nil && !excludedIds.contains(ext.id) {
                 mergedById[ext.id] = ext
             }
             let peers = Roster.peers(from: Array(mergedById.values), projectRoot: projectRoot, excluding: sessionId, now: now)
-            let jobs = ForkJobStore(fileURL: forkJobsURL).loadAll()
-            let forks = Roster.activeForks(from: jobs, projectRoot: projectRoot)
+            let forks = Roster.activeForks(from: allJobs, projectRoot: projectRoot)
             let candidate = Roster.formatContext(projectRoot: projectRoot, peers: peers, forks: forks)
             if !candidate.isEmpty {
                 let stableKey = Roster.stableDigestInput(projectRoot: projectRoot, peers: peers, forks: forks)
@@ -176,78 +173,5 @@ public enum HookHandlers {
         }
         guard !steps.isEmpty else { return "{}" }
         return encodeJSON(["injectSteps": steps, "terminationBehavior": ""])
-    }
-
-    public static func appendErrorLog(_ message: String, to logURL: URL = AppPaths.errorLogURL) {
-        let line = "[\(ISO8601DateFormatter().string(from: Date()))] \(Redaction.clean(message, maxLength: 300))\n"
-        guard let data = line.data(using: .utf8) else { return }
-        _ = try? FileLock.withExclusiveLock(at: logURL) {
-            rotateLogIfNeeded(logURL)
-            let fd = open(logURL.path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW, 0o600)
-            if fd >= 0 {
-                data.withUnsafeBytes { buf in _ = Darwin.write(fd, buf.baseAddress, buf.count) }
-                close(fd)
-            }
-        }
-    }
-
-    private static func updateRosterStore(
-        at url: URL,
-        logURL: URL,
-        now: Date,
-        mutate: (inout [String: HookSessionRecord]) -> Void
-    ) -> [String: HookSessionRecord] {
-        do {
-            return try FileLock.withExclusiveLock(at: url) {
-                var store: [String: HookSessionRecord] = [:]
-                if let data = try? Data(contentsOf: url),
-                   let decoded = try? MeshJSON.makeDecoder().decode([String: HookSessionRecord].self, from: data) {
-                    store = decoded
-                }
-                mutate(&store)
-                store = store.filter { now.timeIntervalSince($0.value.lastSeen) <= storeRetention }
-                if store.count > maxStoredSessions {
-                    let top = store.sorted { $0.value.lastSeen > $1.value.lastSeen }.prefix(maxStoredSessions)
-                    store = Dictionary(uniqueKeysWithValues: top.map { ($0.key, $0.value) })
-                }
-                let encoded = try MeshJSON.makeEncoder(pretty: true).encode(store)
-                try AtomicFile.write(encoded, to: url)
-                return store
-            }
-        } catch {
-            appendErrorLog("roster store update failed: \(error.localizedDescription)", to: logURL)
-            return [:]
-        }
-    }
-
-    private static func deriveTitle(input: HookInput) -> String {
-        if let text = input.lastUserInput?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
-            return Redaction.clean(text, maxLength: Redaction.maxTitleLength)
-        }
-        return ""
-    }
-
-    static func encodeJSON(_ obj: [String: Any]) -> String {
-        guard let data = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys, .withoutEscapingSlashes]),
-              let text = String(data: data, encoding: .utf8) else { return "{}" }
-        return text
-    }
-
-    private static func simpleDigest(_ text: String) -> String {
-        var hash: UInt64 = 14695981039346656037
-        for byte in text.utf8 {
-            hash ^= UInt64(byte)
-            hash &*= 1099511628211
-        }
-        return String(hash, radix: 16)
-    }
-
-    private static func rotateLogIfNeeded(_ url: URL) {
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
-              let size = (attrs[.size] as? NSNumber)?.uint64Value,
-              size >= logRotationThreshold else { return }
-        let rotated = URL(fileURLWithPath: url.path + ".1")
-        try? FileManager.default.removeItem(at: rotated)
-        try? FileManager.default.moveItem(at: url, to: rotated)
     }
 }

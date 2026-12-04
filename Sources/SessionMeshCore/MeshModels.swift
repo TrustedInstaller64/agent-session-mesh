@@ -166,6 +166,7 @@ public struct ForkJobRecord: Codable, Equatable {
     public var prBranch: String?
     public var patchPath: String?
     public var reportedToParentAt: Date?
+    public var lastReportedSignature: String?
     public var conversationArchived: Bool?
     public var conversationArchivedAt: Date?
     public var error: String?
@@ -240,6 +241,7 @@ public struct ForkJobRecord: Codable, Equatable {
         self.prBranch = nil
         self.patchPath = nil
         self.reportedToParentAt = nil
+        self.lastReportedSignature = nil
         self.conversationArchived = nil
         self.conversationArchivedAt = nil
         self.error = nil

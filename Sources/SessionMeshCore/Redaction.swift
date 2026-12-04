@@ -38,6 +38,15 @@ public enum Redaction {
         return truncate(filtered.trimmingCharacters(in: .whitespacesAndNewlines), to: maxLength)
     }
 
+    public static func sanitizeMultilineTail(_ text: String, maxLength: Int = 2400) -> String {
+        let scrubbed = redactSecrets(text)
+        let filtered = String(scrubbed.unicodeScalars.filter { scalar in
+            if scalar == "\n" || scalar == "\t" { return true }
+            return scalar.properties.generalCategory != .control
+        })
+        return truncateTail(filtered.trimmingCharacters(in: .whitespacesAndNewlines), to: maxLength)
+    }
+
     public static func sanitizePath(_ path: String) -> String {
         escape(stripControlCharacters(path))
     }
@@ -57,6 +66,14 @@ public enum Redaction {
             return String(text.prefix(maxLength))
         }
         return String(text.prefix(maxLength - 1)) + "…"
+    }
+
+    public static func truncateTail(_ text: String, to maxLength: Int) -> String {
+        guard maxLength > 0, text.count > maxLength else { return text }
+        if maxLength <= 3 {
+            return String(text.suffix(maxLength))
+        }
+        return "…" + String(text.suffix(maxLength - 1))
     }
 
     public static func stripControlCharacters(_ text: String) -> String {

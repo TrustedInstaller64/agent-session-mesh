@@ -5,6 +5,13 @@ extension ForkFixRunner {
         "permissions": ["deny": ["mcp__*"]]
     ]
 
+    public static let headlessForkSettings: [String: Any] = [
+        "permissions": [
+            "allow": ["mcp__mesh__*", "mcp__agy-session-mesh_mesh__*"],
+            "deny": ["mcp__*"]
+        ]
+    ]
+
     /// 深度合并 CLI 参数中已有的 `--settings` JSON 与附加设置（如禁用外部 `mcp__*`），去重合并 `deny` 数组并输出唯一一份 `--settings`。
     public static func mergingCLISettingsArguments(
         _ args: [String],

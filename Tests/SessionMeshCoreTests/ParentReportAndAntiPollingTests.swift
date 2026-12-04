@@ -15,34 +15,16 @@ struct ParentReportAndAntiPollingTests {
         let now = Date()
         let records: [String: HookSessionRecord] = [
             "fork-worker-1": HookSessionRecord(
-                sessionId: "fork-worker-1",
-                projectRoot: projectRoot,
-                workDir: repo.path,
-                title: "Fork worker",
-                lastSeen: now,
-                state: .running,
-                isForkWorker: true,
-                lastInjectedDigest: nil
+                sessionId: "fork-worker-1", projectRoot: projectRoot, workDir: repo.path,
+                title: "Fork worker", lastSeen: now, state: .running, isForkWorker: true
             ),
             "main-idle-old": HookSessionRecord(
-                sessionId: "main-idle-old",
-                projectRoot: projectRoot,
-                workDir: repo.path,
-                title: "Idle main",
-                lastSeen: now.addingTimeInterval(-30),
-                state: .idle,
-                isForkWorker: false,
-                lastInjectedDigest: nil
+                sessionId: "main-idle-old", projectRoot: projectRoot, workDir: repo.path,
+                title: "Idle main", lastSeen: now.addingTimeInterval(-30), state: .idle, isForkWorker: false
             ),
             "main-running-active": HookSessionRecord(
-                sessionId: "main-running-active",
-                projectRoot: projectRoot,
-                workDir: repo.path,
-                title: "Active main",
-                lastSeen: now.addingTimeInterval(-2),
-                state: .running,
-                isForkWorker: false,
-                lastInjectedDigest: nil
+                sessionId: "main-running-active", projectRoot: projectRoot, workDir: repo.path,
+                title: "Active main", lastSeen: now.addingTimeInterval(-2), state: .running, isForkWorker: false
             )
         ]
         try AtomicFile.write(try MeshJSON.makeEncoder(pretty: true).encode(records), to: rosterURL)

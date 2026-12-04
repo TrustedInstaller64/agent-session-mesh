@@ -1,6 +1,6 @@
 ---
 name: session-mesh
-description: Coordinate same-repo Antigravity sessions, dispatch isolated Git Worktree Fork branches with four-mode cluster orchestration and bidirectional direct-pipe messaging, and perform Main-verified PR merge to main.
+description: Coordinate same-repo Antigravity sessions, dispatch isolated Git Worktree Fork branches with five-mode cluster orchestration and bidirectional direct-pipe messaging, and perform Main-verified PR merge to main.
 ---
 
 # Antigravity Session Mesh v2.0

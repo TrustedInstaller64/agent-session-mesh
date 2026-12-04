@@ -8,7 +8,8 @@ enum MockConversationServer {
         worktreeFixContent: String = "line1\nbuggy_value = 99\nline3\n",
         brainRoot: URL? = nil,
         failCreate: Bool = false,
-        finalRunState: String = "RUN_STATE_IDLE"
+        finalRunState: String = "RUN_STATE_IDLE",
+        acceptAgentMessages: Bool = false
     ) throws -> (process: Process, port: Int, logURL: URL, stateURL: URL) {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let portFile = root.appendingPathComponent("mock-ls-port.txt")
@@ -26,6 +27,7 @@ enum MockConversationServer {
         BRAIN_ROOT = Path(sys.argv[4]) if sys.argv[4] else None
         FAIL_CREATE = (sys.argv[5] == "1")
         FIX_FILE, FIX_CONTENT, FINAL_RUN_STATE = sys.argv[6], sys.argv[7], sys.argv[8]
+        ACCEPT_AGENT_MSG = (sys.argv[9] == "1")
 
         STATE = {
             "fork_cid": "fork-gui-explicit-001",
@@ -176,6 +178,10 @@ enum MockConversationServer {
                     self._send_json(200, {"ok": True})
                     return
 
+                if ACCEPT_AGENT_MSG and method in ("SendAgentMessage", "SendUserCascadeMessage"):
+                    self._send_json(200, {"ok": True})
+                    return
+
                 self._send_json(404, {"error": f"unknown method {method}"})
 
             def _send_json(self, code, obj):
@@ -199,7 +205,8 @@ enum MockConversationServer {
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         process.arguments = [
             "python3", serverScript.path, portFile.path, logURL.path, stateURL.path,
-            brainPathLiteral, failCreate ? "1" : "0", worktreeFixFileName, worktreeFixContent, finalRunState
+            brainPathLiteral, failCreate ? "1" : "0", worktreeFixFileName, worktreeFixContent, finalRunState,
+            acceptAgentMessages ? "1" : "0"
         ]
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice

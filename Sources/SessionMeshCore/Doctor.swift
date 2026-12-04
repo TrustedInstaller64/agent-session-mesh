@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 public enum Doctor {
@@ -23,19 +24,40 @@ public enum Doctor {
         public let runtimeRoot: URL
         public let runtimeBinaryURL: URL
         public let pluginDirectory: URL
+        public let referenceBinaryURL: URL?
         public let fileManager: FileManager
 
         public init(
             runtimeRoot: URL = AppPaths.runtimeRoot,
             runtimeBinaryURL: URL = AppPaths.installedBinaryURL,
             pluginDirectory: URL = AppPaths.userPluginDirectory,
+            referenceBinaryURL: URL? = Doctor.defaultReferenceBinaryURL(),
             fileManager: FileManager = .default
         ) {
             self.runtimeRoot = runtimeRoot
             self.runtimeBinaryURL = runtimeBinaryURL
             self.pluginDirectory = pluginDirectory
+            self.referenceBinaryURL = referenceBinaryURL
             self.fileManager = fileManager
         }
+    }
+
+    public static func defaultReferenceBinaryURL() -> URL? {
+        let candidate = Installer.defaultBinarySource
+        guard candidate.lastPathComponent == "agy-session-mesh",
+              FileManager.default.isExecutableFile(atPath: candidate.path) else {
+            return nil
+        }
+        return candidate
+    }
+
+    public static func sha256Hex(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    public static func sha256File(at url: URL) -> String? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return sha256Hex(data)
     }
 
     public static func run(environment: Environment = Environment()) -> [Check] {
@@ -46,6 +68,7 @@ public enum Doctor {
             checkRuntimeDirectory(environment: environment),
             checkBinary(name: "Runtime binary", url: environment.runtimeBinaryURL, fm: environment.fileManager),
             checkPluginBundle(environment: environment),
+            checkArtifactIntegrity(environment: environment),
             checkStateStore(environment: environment)
         ]
     }
@@ -115,6 +138,53 @@ public enum Doctor {
             }
         }
         return Check(name: "Plugin bundle", status: .pass, detail: dir.path)
+    }
+
+    private static func checkArtifactIntegrity(environment: Environment) -> Check {
+        let fm = environment.fileManager
+        let pluginBinURL = environment.pluginDirectory.appendingPathComponent("bin/agy-session-mesh")
+        let hooksURL = environment.pluginDirectory.appendingPathComponent("hooks.json")
+
+        guard fm.fileExists(atPath: environment.runtimeBinaryURL.path),
+              fm.fileExists(atPath: pluginBinURL.path),
+              fm.fileExists(atPath: hooksURL.path) else {
+            return Check(name: "Artifact SHA-256", status: .warning, detail: "尚未完成完整安装，跳过漂移校验")
+        }
+        guard let runtimeHash = sha256File(at: environment.runtimeBinaryURL),
+              let pluginBinHash = sha256File(at: pluginBinURL),
+              let installedHooksHash = sha256File(at: hooksURL) else {
+            return Check(name: "Artifact SHA-256", status: .failure, detail: "无法计算已安装二进制或 hooks.json 的 SHA-256")
+        }
+        if runtimeHash != pluginBinHash {
+            return Check(
+                name: "Artifact SHA-256",
+                status: .failure,
+                detail: "运行时二进制 (\(runtimeHash.prefix(12))) 与插件二进制 (\(pluginBinHash.prefix(12))) SHA-256 漂移不一致"
+            )
+        }
+        if let refURL = environment.referenceBinaryURL,
+           fm.fileExists(atPath: refURL.path),
+           let refHash = sha256File(at: refURL),
+           refHash != runtimeHash {
+            return Check(
+                name: "Artifact SHA-256",
+                status: .failure,
+                detail: "构建二进制 (\(refHash.prefix(12))) 与已安装二进制 (\(runtimeHash.prefix(12))) SHA-256 漂移，请执行 make install"
+            )
+        }
+        let expectedHooksHash = sha256Hex(Data(PluginAssets.hooksJSON.utf8))
+        if installedHooksHash != expectedHooksHash {
+            return Check(
+                name: "Artifact SHA-256",
+                status: .failure,
+                detail: "已安装 hooks.json (\(installedHooksHash.prefix(12))) 与期望 (\(expectedHooksHash.prefix(12))) SHA-256 漂移不一致"
+            )
+        }
+        return Check(
+            name: "Artifact SHA-256",
+            status: .pass,
+            detail: "bin=\(runtimeHash.prefix(12)) hooks=\(installedHooksHash.prefix(12))"
+        )
     }
 
     private static func checkStateStore(environment: Environment) -> Check {
