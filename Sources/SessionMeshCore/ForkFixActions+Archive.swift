@@ -40,13 +40,19 @@ extension ForkFixRunner {
         }
         if !force {
             if job.state.isActive {
-                throw WorktreeError.gitFailed("Fork 任务 \(job.jobId) 当前仍在运行中（\(job.state.rawValue)），禁止归档活跃分支对话")
+                throw WorktreeError.gitFailed(
+                    "Fork 任务 \(job.jobId) 当前仍在运行中（\(job.state.rawValue)），禁止默认归档活跃分支对话；若桌面端交互已完结且无需合入，可传入 force: true 归档"
+                )
             }
             if !job.state.isTerminal {
                 throw WorktreeError.gitFailed(
-                    "Fork 任务 \(job.jobId) 当前状态为 \(job.state.rawValue)（尚未结案），请先调用 mesh_merge_fork 合入或传入 force: true 强制归档"
+                    "Fork 任务 \(job.jobId) 当前状态为 \(job.state.rawValue)（尚未结案），请先调用 mesh_merge_fork 合入，若桌面端交互已完结且无需合入可传入 force: true 强制归档"
                 )
             }
+        } else if HookHandlers.hasLiveExternalWorker(job: job) {
+            throw WorktreeError.gitFailed(
+                "Fork 任务 \(job.jobId) 后台存在存活的外部编排进程（workerPid/childPid），禁止强制归档；如需终止请先调用 cancel"
+            )
         }
         let forkCid = job.forkConversationId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !forkCid.isEmpty else {
@@ -59,6 +65,11 @@ extension ForkFixRunner {
         return try store.update(jobId: job.jobId) {
             $0.conversationArchived = true
             $0.conversationArchivedAt = archivedAt
+            if $0.state.isActive {
+                $0.state = .canceled
+            }
+            $0.workerPid = nil
+            $0.childPid = nil
             $0.progress.append("✓ 已归档 Fork 分支对话（\(forkCid.prefix(8))）")
             if $0.progress.count > 24 {
                 $0.progress = Array($0.progress.suffix(24))

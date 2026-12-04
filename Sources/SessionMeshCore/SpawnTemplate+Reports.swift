@@ -140,13 +140,13 @@ extension SpawnTemplate {
                 : (isAttentionOrFailed ? "[⚠️ Fork Execution Attention / Failure Report]" : "[🌿 Fork Execution & Pull Request Report]")
             let actionNote: String
             if isMerged {
-                actionNote = "[Auto-Merged] Changes have already been merged into `\(baseBranch)` and the isolated worktree has been reclaimed. Do NOT call `mesh_merge_fork` again; report completion directly to the user."
+                actionNote = "[Auto-Merged · Retain/Archive Decision Required] Changes have already been merged into `\(baseBranch)` and the isolated worktree has been reclaimed. Do NOT call `mesh_merge_fork` again; explicitly decide in this turn whether to archive the Fork conversation via `mesh_archive_fork(jobId: \"\(job.jobId)\")` (recommended when closed) or retain it for follow-up reference, and state your decision to the user."
             } else if isAttentionOrFailed {
-                actionNote = "[Main Branch Action Required] This Fork stopped in `\(job.state.rawValue)` and was NOT merged. Inspect details via `mesh_read_peer(targetId: \"\(job.jobId)\")`, send a follow-up directive via `mesh_send_peer(targetId: \"\(job.jobId)\", kind: \"directive\", message: \"...\")` to continue fixing, or escalate to the user."
+                actionNote = "[Main Branch Action & Retain/Archive Decision Required] This Fork stopped in `\(job.state.rawValue)` and was NOT merged. Inspect details via `mesh_read_peer(targetId: \"\(job.jobId)\")`, then explicitly decide in this turn whether to **retain** the Fork (send a follow-up directive via `mesh_send_peer(targetId: \"\(job.jobId)\", kind: \"directive\", message: \"...\")` to continue fixing) or **archive** / clean it up via `mesh_archive_fork(jobId: \"\(job.jobId)\", force: true)` (or CLI `agy-session-mesh cancel --job-id \(job.jobId) --archive`), and report your decision to the user."
             } else if job.state == .prCreated {
-                actionNote = "[Pull Request Created] A remote PR has been published (`\(job.prUrl ?? (job.prBranch ?? job.branchName))`). Review the PR scope and verdict above; merge the remote PR or send feedback via `mesh_send_peer(targetId: \"\(job.jobId)\", kind: \"directive\", message: \"...\")`."
+                actionNote = "[Pull Request Created · Retain/Archive Decision Required] A remote PR has been published (`\(job.prUrl ?? (job.prBranch ?? job.branchName))`). Review the PR scope and verdict above, then explicitly decide in this turn whether to **archive** the Fork conversation via `mesh_archive_fork(jobId: \"\(job.jobId)\")` once closed, or **retain** it for follow-up fixes via `mesh_send_peer(targetId: \"\(job.jobId)\", kind: \"directive\", message: \"...\")`, and state your decision to the user."
             } else {
-                actionNote = "[Main Branch Merge Gate] Please verify the verdict, diff scope, and conflict status above; once confirmed, call `mesh_merge_fork(jobId: \"\(job.jobId)\", strategy: \"merge\")` directly to merge into `\(baseBranch)` and reclaim the worktree without waiting for extra user confirmation. If gaps are found, send feedback via `mesh_send_peer(targetId: \"\(job.jobId)\", kind: \"directive\", message: \"...\")`."
+                actionNote = "[Main Branch Merge Gate & Retain/Archive Decision Required] Please verify the verdict, diff scope, and conflict status above; once confirmed, call `mesh_merge_fork(jobId: \"\(job.jobId)\", strategy: \"merge\", archiveConversation: true)` directly to merge into `\(baseBranch)`, reclaim the worktree, and archive the Fork conversation in one step without waiting for extra user confirmation (or pass `archiveConversation: false` and explain why if retaining the Fork conversation for follow-up). If gaps are found, retain the Fork and send feedback via `mesh_send_peer(targetId: \"\(job.jobId)\", kind: \"directive\", message: \"...\")`."
             }
             return """
             \(header)
@@ -165,13 +165,13 @@ extension SpawnTemplate {
             : (isAttentionOrFailed ? "【⚠️ Fork 分支阻塞 / 待处理结果报告】" : "【🌿 Fork 分支修复与 Pull Request 结果报告】")
         let zhActionNote: String
         if isMerged {
-            zhActionNote = "[已自动合入完成] 该 Fork 变更已自动合入 `\(baseBranch)` 分支并回收临时 Worktree，**请勿再次调用 `mesh_merge_fork`**；可直接向用户汇报闭环结果（如需收起左侧分支对话可调用 `mesh_archive_fork(jobId: \"\(job.jobId)\")`）。"
+            zhActionNote = "[已自动合入完成 · 必决保留或归档] 该 Fork 变更已自动合入 `\(baseBranch)` 分支并回收临时 Worktree，**请勿再次调用 `mesh_merge_fork`**；主会话必须在当轮显式决定：**归档该 Fork**（调用 `mesh_archive_fork(jobId: \"\(job.jobId)\")` 收起左侧分支对话，推荐）或**保留该 Fork**（仍有后续追问/备查需求），并在向用户汇报闭环结果时说明决定。"
         } else if isAttentionOrFailed {
-            zhActionNote = "[请主分支处理] 该 Fork 任务已停在 `\(job.state.rawValue)` 状态且未合入。请查看上述错误/复审摘要，按需调用 `mesh_read_peer(targetId: \"\(job.jobId)\")` 排查，并通过 `mesh_send_peer(targetId: \"\(job.jobId)\", kind: \"directive\", message: \"...\")` 补充指令继续修复，或向用户汇报处理。"
+            zhActionNote = "[请主分支处理并必决保留或归档] 该 Fork 任务已停在 `\(job.state.rawValue)` 状态且未合入。请查看上述错误/复审摘要并按需调用 `mesh_read_peer(targetId: \"\(job.jobId)\")` 排查，随后在当轮显式决定：(1) **保留该 Fork**（通过 `mesh_send_peer(targetId: \"\(job.jobId)\", kind: \"directive\", message: \"...\")` 补充指令继续修复，或保留隔离改动待命），或 (2) **归档清理该 Fork**（无需继续保留时调用 `mesh_archive_fork(jobId: \"\(job.jobId)\", force: true)` 或执行 `agy-session-mesh cancel --job-id \(job.jobId) --archive`），并向用户交代保留或归档决定。"
         } else if job.state == .prCreated {
-            zhActionNote = "[远端 Pull Request 已创建] 请审阅上述远端 PR 变更与验收结论；确认无误后可合入远端 PR（或调用 `mesh_archive_fork(jobId: \"\(job.jobId)\")` 归档分支对话），若发现偏差可通过 `mesh_send_peer(targetId: \"\(job.jobId)\", kind: \"directive\", message: \"...\")` 实时打回返工。"
+            zhActionNote = "[远端 Pull Request 已创建 · 必决保留或归档] 请审阅上述远端 PR 变更与验收结论，并在当轮显式决定：(1) 确认闭环后合入远端 PR 并调用 `mesh_archive_fork(jobId: \"\(job.jobId)\")` **归档该 Fork** 分支对话，或 (2) **保留该 Fork**（待远端评审跟进，或通过 `mesh_send_peer(targetId: \"\(job.jobId)\", kind: \"directive\", message: \"...\")` 实时打回返工），并向用户交代决定。"
         } else {
-            zhActionNote = "[请主分支审阅核验上述 PR 变更范围、验收结论与主工作区冲突状态；确认无误后无需等待人工二次确认，请直接调用 `mesh_merge_fork(jobId: \"\(job.jobId)\", strategy: \"merge\")` 合入 `\(baseBranch)` 分支并回收隔离 Worktree；若审出漏改或偏差，请通过 `mesh_send_peer(targetId: \"\(job.jobId)\", kind: \"directive\", message: \"...\")` 实时打回返工]"
+            zhActionNote = "[请主分支审阅合入并必决保留或归档] 请核验上述 PR 变更范围、验收结论与主工作区冲突状态；确认无误后无需等待人工二次确认，推荐直接调用 `mesh_merge_fork(jobId: \"\(job.jobId)\", strategy: \"merge\", archiveConversation: true)` 一步完成合入 `\(baseBranch)`、回收隔离 Worktree 与归档分支对话（若需保留对话备查或追加后续任务，传 `archiveConversation: false` 并说明保留理由）；若审出漏改或偏差，请保留该 Fork 并通过 `mesh_send_peer(targetId: \"\(job.jobId)\", kind: \"directive\", message: \"...\")` 实时打回返工，向用户交代决定。"
         }
         return """
         \(zhHeader)
