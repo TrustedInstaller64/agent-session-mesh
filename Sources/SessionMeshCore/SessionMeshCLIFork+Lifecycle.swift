@@ -58,13 +58,11 @@ extension SessionMeshCLI {
         }
         let allJobs = runner.store.loadAll()
         guard !allJobs.isEmpty else { return nil }
-        let nonTerminal = allJobs.filter { !$0.state.isTerminal }.sorted { $0.updatedAt > $1.updatedAt }
-        let terminal = allJobs.filter { $0.state.isTerminal }.sorted { lhs, rhs in
-            let lUnarch = (lhs.conversationArchived != true)
-            let rUnarch = (rhs.conversationArchived != true)
-            if lUnarch != rUnarch { return lUnarch && !rUnarch }
-            return lhs.updatedAt > rhs.updatedAt
+        let unarchFirst: (ForkJobRecord, ForkJobRecord) -> Bool = {
+            ($0.conversationArchived != true) != ($1.conversationArchived != true) ? ($0.conversationArchived != true) : ($0.updatedAt > $1.updatedAt)
         }
+        let nonTerminal = allJobs.filter { !$0.state.isTerminal }.sorted(by: unarchFirst)
+        let terminal = allJobs.filter { $0.state.isTerminal }.sorted(by: unarchFirst)
         let cidCandidates = [
             env["ANTIGRAVITY_CONVERSATION_ID"],
             env["ANTIGRAVITY_PARENT_CONVERSATION_ID"],
@@ -119,7 +117,7 @@ extension SessionMeshCLI {
         }
 
         let nonTerminalBound = nonTerminal.filter {
-            ($0.parentConversationId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false) && matchesWorkspace($0)
+            $0.conversationArchived != true && ($0.parentConversationId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false) && matchesWorkspace($0)
         }
         if nonTerminalBound.count == 1 { return nonTerminalBound[0] }
         if nonTerminalBound.isEmpty {

@@ -313,13 +313,50 @@ struct ArchiveAndGuardSecurityTests {
         let endpoint = ConversationAPI.EndpointConfig(address: "127.0.0.1:\(ls.port)", csrfToken: "tok")
         let runner = ForkFixRunner(store: store, worktreesRoot: root.appendingPathComponent("wts"), agyExecutable: "/bin/echo", endpointProvider: { endpoint })
 
-        var liveWorkerJob = ForkJobRecord(jobId: "mf-live-w", projectRoot: repo.path, workspacePath: repo.path, title: "lw", goal: "g", executionMode: "gui")
+        var liveWorkerJob = ForkJobRecord(
+            jobId: "mf-live-w",
+            parentConversationId: "cid-main-live",
+            projectRoot: repo.path,
+            workspacePath: repo.path,
+            title: "lw",
+            goal: "g",
+            executionMode: "gui"
+        )
         liveWorkerJob.forkConversationId = "cid-live-worker"
         liveWorkerJob.state = .fixing
         liveWorkerJob.workerPid = ProcessInfo.processInfo.processIdentifier
+        liveWorkerJob.childPid = ProcessInfo.processInfo.processIdentifier
         _ = try store.upsert(liveWorkerJob)
 
         #expect(HookHandlers.hasLiveExternalWorker(job: liveWorkerJob) == true)
+
+        // F2 回归：外部编排器存活期间 Fork 主动手调 mesh_send_peer(sync/answer) 自动标记阶段回执并在 Hook 侧输出暂保留等复审指引
+        _ = try runner.sendPeerMessage(
+            targetId: "parent",
+            message: "已完成本轮实现与单测",
+            callerCid: "cid-live-worker",
+            callerRole: "fork",
+            callerJobId: "mf-live-w",
+            kind: .sync
+        )
+        let liveSyncStored = try #require(runner.pipeStore.loadMailbox(for: "cid-main-live").last)
+        #expect(liveSyncStored.content.hasPrefix("[阶段完成回执："))
+        #expect(DirectPipeStore.formatHookInjection([liveSyncStored]).contains("当前暂保留该 Fork 等待终局报告"))
+        #expect(!DirectPipeStore.formatHookInjection([liveSyncStored]).contains("【固定决策流程】"))
+
+        _ = try runner.sendPeerMessage(
+            targetId: "parent",
+            message: "确认接口签名一致",
+            callerCid: "cid-live-worker",
+            callerRole: "fork",
+            callerJobId: "mf-live-w",
+            kind: .answer,
+            replyTo: "mp-q-live"
+        )
+        let liveAnsStored = try #require(runner.pipeStore.loadMailbox(for: "cid-main-live").last)
+        let liveAnsHookFmt = DirectPipeStore.formatHookInjection([liveAnsStored], liveWorkerJobIds: ["mf-live-w"])
+        #expect(liveAnsHookFmt.contains("当前暂保留该 Fork 等待终局报告") && !liveAnsHookFmt.contains("【固定决策流程】"))
+
         do {
             _ = try runner.archiveForkConversation(jobId: "mf-live-w", force: false)
             Issue.record("Expected !force on active job to throw")
@@ -341,11 +378,75 @@ struct ArchiveAndGuardSecurityTests {
         #expect(((blockedMCP?["result"] as? [String: Any])?["isError"] as? Bool) == true)
         #expect(store.get(jobId: "mf-live-w")?.conversationArchived != true)
 
-        // 当后台无存活外部编排进程（桌面端交互已完结）时：!force 仍拒绝，force: true 放行归档
-        _ = try store.update(jobId: "mf-live-w") { $0.workerPid = nil }
+        // F1 回归：当后台无存活外部编排进程（残留死 PID 的桌面端已完结分支）时，!force 仍拒绝，force: true 放行并收敛为 .canceled 且清空残留 PID
+        _ = try store.update(jobId: "mf-live-w") {
+            $0.workerPid = 999_999
+            $0.childPid = 999_998
+        }
         #expect(throws: Error.self) { _ = try runner.archiveForkConversation(jobId: "mf-live-w", force: false) }
         let archivedIdleGUI = try runner.archiveForkConversation(jobId: "mf-live-w", force: true)
         #expect(archivedIdleGUI.conversationArchived == true)
+        #expect(archivedIdleGUI.state == .canceled)
+        #expect(archivedIdleGUI.workerPid == nil && archivedIdleGUI.childPid == nil)
+
+        // F1 回归：已归档的非终态任务（readyToMerge + force: true）不滞留 Roster.activeForks，也不干扰终态未归档续跑分支或后续新 Fork 的 parent 路由
+        var archivedReady = ForkJobRecord(
+            jobId: "mf-rdy-arc",
+            parentConversationId: "cid-old-parent",
+            projectRoot: repo.path,
+            workspacePath: repo.path,
+            title: "old-rdy",
+            goal: "g",
+            executionMode: "gui"
+        )
+        archivedReady.forkConversationId = "cid-rdy-arc"
+        archivedReady.state = .readyToMerge
+        let sharedWt = root.appendingPathComponent("wts/shared-wt", isDirectory: true)
+        try FileManager.default.createDirectory(at: sharedWt, withIntermediateDirectories: true)
+        archivedReady.worktreePath = sharedWt.path
+        _ = try store.upsert(archivedReady)
+        _ = try runner.archiveForkConversation(jobId: "mf-rdy-arc", force: true)
+        #expect(Roster.activeForks(from: store.loadAll(), projectRoot: repo.path).isEmpty)
+
+        var failedCont = ForkJobRecord(
+            jobId: "mf-failed-cont",
+            parentConversationId: "cid-cont-parent",
+            projectRoot: repo.path,
+            workspacePath: repo.path,
+            title: "cont",
+            goal: "g",
+            executionMode: "gui"
+        )
+        failedCont.forkConversationId = "cid-failed-cont"
+        failedCont.state = .failed
+        failedCont.worktreePath = sharedWt.path
+        _ = try store.upsert(failedCont)
+
+        let contSend = try runner.sendPeerMessage(targetId: "parent", message: "终态未归档续跑汇报", kind: .sync)
+        #expect(contSend.jobId == "mf-failed-cont" && contSend.toCid == "cid-cont-parent")
+
+        let guardOwned = HookHandlers.resolveOwningForkJob(
+            input: HookInput(event: .preToolUse, conversationId: "subagent-in-wt", cwd: sharedWt.path),
+            environment: [:],
+            forkJobsURL: root.appendingPathComponent("state/fork-jobs.json")
+        )
+        #expect(guardOwned?.jobId == "mf-failed-cont")
+
+        var newActive = ForkJobRecord(
+            jobId: "mf-new-act",
+            parentConversationId: "cid-new-parent",
+            projectRoot: repo.path,
+            workspacePath: repo.path,
+            title: "new",
+            goal: "g",
+            executionMode: "gui"
+        )
+        newActive.forkConversationId = "cid-new-act"
+        newActive.state = .fixing
+        _ = try store.upsert(newActive)
+        #expect(Roster.activeForks(from: store.loadAll(), projectRoot: repo.path).map(\.jobId) == ["mf-new-act"])
+        let newActSend = try runner.sendPeerMessage(targetId: "parent", message: "新活跃分支无 jobId 兜底汇报", kind: .sync)
+        #expect(newActSend.jobId == "mf-new-act" && newActSend.toCid == "cid-new-parent")
 
         let mergeSchema = try #require(MCPToolSchemas.definitions.first(where: { ($0["name"] as? String) == "mesh_merge_fork" }))
         let archiveSchema = try #require(MCPToolSchemas.definitions.first(where: { ($0["name"] as? String) == "mesh_archive_fork" }))

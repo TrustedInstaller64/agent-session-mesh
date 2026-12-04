@@ -52,7 +52,7 @@ public enum Roster {
         let targetRoot = URL(fileURLWithPath: projectRoot).resolvingSymlinksInPath().path
         return jobs
             .filter { URL(fileURLWithPath: $0.projectRoot).resolvingSymlinksInPath().path == targetRoot }
-            .filter { !$0.state.isTerminal }
+            .filter { !$0.state.isTerminal && $0.conversationArchived != true }
             .sorted { $0.updatedAt > $1.updatedAt }
             .prefix(maxForks)
             .map { $0 }

@@ -56,6 +56,7 @@ public enum HookHandlers {
 
         let workDir = input.effectiveWorkspace ?? ""
         let allJobs = ForkJobStore(fileURL: forkJobsURL).loadAll()
+        let liveWorkerJobIds = Set(allJobs.filter { hasLiveExternalWorker(job: $0) }.map(\.jobId))
         let parentSessionId = resolveParentSessionId(input: input, sessionId: sessionId, jobs: allJobs)
         let isSubagent = (parentSessionId != nil)
         let isFork = isForkSession(
@@ -107,7 +108,7 @@ public enum HookHandlers {
                     now: now
                 )
                 if !pending.isEmpty {
-                    let body = DirectPipeStore.formatHookInjection(pending)
+                    let body = DirectPipeStore.formatHookInjection(pending, liveWorkerJobIds: liveWorkerJobIds)
                     return encodeJSON([
                         "decision": "continue",
                         "reason": "[⚡ MESH-DIRECT-PIPE] 收到对端未读实时消息，请处理或回复后再结束：\n\n\(body)"
@@ -137,7 +138,7 @@ public enum HookHandlers {
             transcriptURL: transcriptURL,
             now: now
         )
-        let pipeText = pipeMessages.isEmpty ? "" : DirectPipeStore.formatHookInjection(pipeMessages)
+        let pipeText = pipeMessages.isEmpty ? "" : DirectPipeStore.formatHookInjection(pipeMessages, liveWorkerJobIds: liveWorkerJobIds)
 
         var rosterText = ""
         if !workDir.isEmpty && !isSubagent {

@@ -89,10 +89,11 @@ extension ConversationAPI {
         _ msg: DirectPipeMessage,
         displayTitle: String? = nil,
         config: EndpointConfig? = EndpointConfig.resolve(),
-        timeout: TimeInterval = 1.5
+        timeout: TimeInterval = 1.5,
+        liveWorkerJobIds: Set<String> = []
     ) -> Bool {
         guard let config else { return false }
-        let formatted = DirectPipeStore.formatHookInjection([msg])
+        let formatted = DirectPipeStore.formatHookInjection([msg], liveWorkerJobIds: liveWorkerJobIds)
         let title = displayTitle ?? "⚡ 实时管道 (\(msg.fromRole) · \(msg.kind.rawValue))"
         if sendAgentMessage(
             recipientId: msg.toCid,

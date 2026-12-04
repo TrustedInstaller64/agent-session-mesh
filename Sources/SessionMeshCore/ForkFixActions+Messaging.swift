@@ -40,13 +40,13 @@ extension ForkFixRunner {
         let isParentTarget = (trimmedTarget.lowercased() == "parent")
         let allJobs = store.loadAll()
         let prioritizedJobs = allJobs.sorted { lhs, rhs in
-            if lhs.state.isTerminal != rhs.state.isTerminal {
-                return !lhs.state.isTerminal && rhs.state.isTerminal
-            }
             let lhsUnarchived = (lhs.conversationArchived != true)
             let rhsUnarchived = (rhs.conversationArchived != true)
             if lhsUnarchived != rhsUnarchived {
                 return lhsUnarchived && !rhsUnarchived
+            }
+            if lhs.state.isTerminal != rhs.state.isTerminal {
+                return !lhs.state.isTerminal && rhs.state.isTerminal
             }
             return lhs.updatedAt > rhs.updatedAt
         }
@@ -77,7 +77,9 @@ extension ForkFixRunner {
                 resolvedJob = byId
             } else if isParentTarget {
                 let nonTerminalParentBound = allJobs.filter {
-                    !$0.state.isTerminal && ($0.parentConversationId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                    !$0.state.isTerminal
+                        && $0.conversationArchived != true
+                        && ($0.parentConversationId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
                 }
                 if nonTerminalParentBound.count == 1 {
                     resolvedJob = nonTerminalParentBound[0]
@@ -112,6 +114,16 @@ extension ForkFixRunner {
             }
 
             let effectiveKind = kind ?? .question
+            let liveWorker = HookHandlers.hasLiveExternalWorker(job: job)
+            let outboundContent: String
+            if effectiveKind == .sync,
+               liveWorker,
+               !DirectPipeStore.hasTerminalReportHeader(trimmedMsg),
+               !trimmedMsg.hasPrefix("[阶段完成回执：") {
+                outboundContent = "[阶段完成回执：Fork 已回传本轮执行摘要，正由外部编排器继续执行自动复审]\n\(trimmedMsg)"
+            } else {
+                outboundContent = trimmedMsg
+            }
             let fromCid = (job.forkConversationId?.isEmpty == false) ? job.forkConversationId! : (cleanCallerCid.isEmpty ? job.jobId : cleanCallerCid)
             var pipeMsg = DirectPipeMessage(
                 jobId: job.jobId,
@@ -121,12 +133,13 @@ extension ForkFixRunner {
                 kind: effectiveKind,
                 delivery: delivery,
                 replyTo: replyTo,
-                content: trimmedMsg
+                content: outboundContent
             )
             let sentLS = ConversationAPI.deliverDirectPipeMessage(
                 pipeMsg,
                 displayTitle: "💬 Fork 实时消息 (\(job.jobId) · \(effectiveKind.rawValue))",
-                config: endpointProvider()
+                config: endpointProvider(),
+                liveWorkerJobIds: liveWorker ? [job.jobId] : []
             )
             if sentLS {
                 pipeMsg.deliveredViaLS = true

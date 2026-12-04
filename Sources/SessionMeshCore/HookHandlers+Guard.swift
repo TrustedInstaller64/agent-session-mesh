@@ -219,18 +219,29 @@ extension HookHandlers {
             return nil
         }
 
-        let nonTerminal = allJobs.filter { !$0.state.isTerminal }.sorted { $0.updatedAt > $1.updatedAt }
-        if let activeHit = match(in: nonTerminal, requireLiveWorktree: false) {
-            return activeHit
-        }
-        guard includeTerminal else { return nil }
-        let terminal = allJobs.filter { $0.state.isTerminal }.sorted { lhs, rhs in
+        let unarchFirst: (ForkJobRecord, ForkJobRecord) -> Bool = { lhs, rhs in
             let lUnarch = (lhs.conversationArchived != true)
             let rUnarch = (rhs.conversationArchived != true)
             if lUnarch != rUnarch { return lUnarch && !rUnarch }
             return lhs.updatedAt > rhs.updatedAt
         }
-        return match(in: terminal, requireLiveWorktree: true)
+        let nonTerminalUnarch = allJobs.filter { !$0.state.isTerminal && $0.conversationArchived != true }.sorted(by: unarchFirst)
+        if let activeHit = match(in: nonTerminalUnarch, requireLiveWorktree: false) {
+            return activeHit
+        }
+        if includeTerminal {
+            let terminalUnarch = allJobs.filter { $0.state.isTerminal && $0.conversationArchived != true }.sorted(by: unarchFirst)
+            if let termHit = match(in: terminalUnarch, requireLiveWorktree: true) {
+                return termHit
+            }
+        }
+        let nonTerminalArch = allJobs.filter { !$0.state.isTerminal && $0.conversationArchived == true }.sorted(by: unarchFirst)
+        if let archHit = match(in: nonTerminalArch, requireLiveWorktree: false) {
+            return archHit
+        }
+        guard includeTerminal else { return nil }
+        let terminalArch = allJobs.filter { $0.state.isTerminal && $0.conversationArchived == true }.sorted(by: unarchFirst)
+        return match(in: terminalArch, requireLiveWorktree: true)
     }
 
     static func cacheDescendant(cid: String, into jobId: String, store: ForkJobStore) {

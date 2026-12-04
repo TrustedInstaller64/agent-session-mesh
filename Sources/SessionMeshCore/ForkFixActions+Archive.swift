@@ -65,6 +65,11 @@ extension ForkFixRunner {
         return try store.update(jobId: job.jobId) {
             $0.conversationArchived = true
             $0.conversationArchivedAt = archivedAt
+            if $0.state.isActive {
+                $0.state = .canceled
+            }
+            $0.workerPid = nil
+            $0.childPid = nil
             $0.progress.append("✓ 已归档 Fork 分支对话（\(forkCid.prefix(8))）")
             if $0.progress.count > 24 {
                 $0.progress = Array($0.progress.suffix(24))
