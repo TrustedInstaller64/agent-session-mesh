@@ -47,6 +47,7 @@ extension ForkFixRunner {
                     $0.fixSummary = ""
                     $0.reportedToParentAt = nil
                     $0.lastReportedSignature = nil
+                    $0.lastAutoReplySignature = nil
                 }) {
                     job = updated
                 }
@@ -96,6 +97,7 @@ extension ForkFixRunner {
                 $0.fixSummary = ""
                 $0.reportedToParentAt = nil
                 $0.lastReportedSignature = nil
+                $0.lastAutoReplySignature = nil
             }) {
                 job = updated
             }
@@ -183,7 +185,6 @@ extension ForkFixRunner {
         let now = Date()
         if sentLS {
             reportMsg.deliveredViaLS = true
-            reportMsg.deliveredViaHookAt = now
         }
         let enqueued = ((try? pipeStore.enqueue(reportMsg)) != nil)
         guard sentLS || enqueued else { return job }
@@ -237,7 +238,6 @@ extension ForkFixRunner {
             }
             if sentLS {
                 reportMsg.deliveredViaLS = true
-                reportMsg.deliveredViaHookAt = Date()
             }
             _ = try? pipeStore.enqueue(reportMsg)
         }

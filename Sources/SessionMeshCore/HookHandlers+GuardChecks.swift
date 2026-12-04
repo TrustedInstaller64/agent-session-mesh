@@ -125,30 +125,39 @@ extension HookHandlers {
     }
 
     static func isAllowedForkPeerSend(toolCall: HookToolCall, owningJob: ForkJobRecord?) -> Bool {
+        checkForkPeerSendDenyReason(toolCall: toolCall, owningJob: owningJob) == nil
+    }
+
+    static func checkForkPeerSendDenyReason(toolCall: HookToolCall, owningJob: ForkJobRecord?) -> String? {
         guard let target = toolCall.peerTargetId?.trimmingCharacters(in: .whitespacesAndNewlines),
               !target.isEmpty else {
-            return false
+            return "[agy-session-mesh] Fork 会话调用 mesh_send_peer 缺少 targetId（请传 targetId: \"parent\"）；禁止省略目标。"
         }
         if let explicitJobId = toolCall.peerJobId?.trimmingCharacters(in: .whitespacesAndNewlines),
            !explicitJobId.isEmpty,
            explicitJobId.lowercased() != "parent" {
-            guard let job = owningJob, explicitJobId == job.jobId else {
-                return false
+            guard let job = owningJob else {
+                return "[agy-session-mesh] 当前 Fork 会话未匹配到已登记任务记录，无法校验 jobId=\"\(explicitJobId)\"，已拒绝调用 mesh_send_peer。"
+            }
+            guard explicitJobId == job.jobId else {
+                return "[agy-session-mesh] Fork 会话调用 mesh_send_peer 传入的 jobId (\(explicitJobId)) 与当前绑定任务 (\(job.jobId)) 冲突，禁止跨任务伪造。"
             }
         }
-        if target.lowercased() == "parent" { return true }
-        guard let job = owningJob else { return false }
+        if target.lowercased() == "parent" { return nil }
+        guard let job = owningJob else {
+            return "[agy-session-mesh] Fork 会话调用 mesh_send_peer 仅允许发往绑定的主分支（请传 targetId: \"parent\"）；当前未能核验非 parent 目标（\(target)）。"
+        }
         if let parentCid = job.parentConversationId?.trimmingCharacters(in: .whitespacesAndNewlines),
            !parentCid.isEmpty,
            target == parentCid {
-            return true
+            return nil
         }
         if target == job.jobId,
            let kind = toolCall.peerKind?.lowercased(),
            ["question", "answer", "sync"].contains(kind) {
-            return true
+            return nil
         }
-        return false
+        return "[agy-session-mesh] Fork 会话（\(job.jobId)）调用 mesh_send_peer 仅允许发往绑定的主分支（请传 targetId: \"parent\"）；禁止向无关第三方会话（\(target)）发送消息。"
     }
 
     private static func resolveProtectedScopes(owningJob: ForkJobRecord?, forkJobsURL: URL) -> [ProtectedScope] {
@@ -168,7 +177,10 @@ extension HookHandlers {
                 allowedWorktrees: allowed
             )
         }
-        if let job = owningJob { return [makeScope(for: job)] }
+        if let job = owningJob,
+           (!job.state.isTerminal || (job.state != .merged && job.state != .canceled && !job.worktreePath.isEmpty && FileManager.default.fileExists(atPath: job.worktreePath))) {
+            return [makeScope(for: job)]
+        }
         let nonTerminal = ForkJobStore(fileURL: forkJobsURL).loadAll().filter { !$0.state.isTerminal && !$0.workspacePath.isEmpty }
         let sharedWts = nonTerminal.flatMap { $0.worktreePath.isEmpty ? [] : [canonicalPath($0.worktreePath), URL(fileURLWithPath: $0.worktreePath).standardizedFileURL.path] }
         return nonTerminal.map { makeScope(for: $0, extraWts: sharedWts) }

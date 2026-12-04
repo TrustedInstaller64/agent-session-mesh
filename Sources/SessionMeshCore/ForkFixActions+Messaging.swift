@@ -39,7 +39,18 @@ extension ForkFixRunner {
         let cleanCallerJobId = callerJobId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let isParentTarget = (trimmedTarget.lowercased() == "parent")
         let allJobs = store.loadAll()
-        let cidMatchedJob: ForkJobRecord? = cleanCallerCid.isEmpty ? nil : allJobs.first(where: {
+        let prioritizedJobs = allJobs.sorted { lhs, rhs in
+            if lhs.state.isTerminal != rhs.state.isTerminal {
+                return !lhs.state.isTerminal && rhs.state.isTerminal
+            }
+            let lhsUnarchived = (lhs.conversationArchived != true)
+            let rhsUnarchived = (rhs.conversationArchived != true)
+            if lhsUnarchived != rhsUnarchived {
+                return lhsUnarchived && !rhsUnarchived
+            }
+            return lhs.updatedAt > rhs.updatedAt
+        }
+        let cidMatchedJob: ForkJobRecord? = cleanCallerCid.isEmpty ? nil : prioritizedJobs.first(where: {
             $0.forkConversationId == cleanCallerCid || ($0.descendantConversationIds?.contains(cleanCallerCid) == true)
         })
         let isForkCaller = (cleanCallerRole == "fork") || isParentTarget || (cidMatchedJob != nil)
@@ -73,7 +84,19 @@ extension ForkFixRunner {
                 } else if nonTerminalParentBound.count > 1 {
                     throw WorktreeError.gitFailed("检测到多个活跃 Fork 任务（含未结案分支），调用 mesh_send_peer(targetId: \"parent\") 时请一并传入 jobId: \"mf-xxxx\"")
                 } else {
-                    throw WorktreeError.gitFailed("未定位到当前 Fork 会话绑定的非终态任务记录")
+                    let unarchivedLiveWt = prioritizedJobs.filter { job in
+                        job.conversationArchived != true
+                            && (job.parentConversationId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                            && !job.worktreePath.isEmpty
+                            && FileManager.default.fileExists(atPath: job.worktreePath)
+                    }
+                    if unarchivedLiveWt.count == 1 {
+                        resolvedJob = unarchivedLiveWt[0]
+                    } else if unarchivedLiveWt.count > 1 {
+                        throw WorktreeError.gitFailed("检测到多个未归档 Fork 任务，调用 mesh_send_peer(targetId: \"parent\") 时请一并传入 jobId: \"mf-xxxx\"")
+                    } else {
+                        throw WorktreeError.gitFailed("未定位到当前 Fork 会话绑定的非终态或未归档任务记录")
+                    }
                 }
             } else {
                 throw WorktreeError.gitFailed("未定位到当前 Fork 会话绑定的任务记录")
@@ -107,9 +130,11 @@ extension ForkFixRunner {
             )
             if sentLS {
                 pipeMsg.deliveredViaLS = true
-                pipeMsg.deliveredViaHookAt = Date()
             }
             pipeMsg = try pipeStore.enqueue(pipeMsg)
+            _ = try? store.update(jobId: job.jobId) {
+                $0.lastAutoReplySignature = "manual:\(pipeMsg.msgId)"
+            }
             store.appendProgress(jobId: job.jobId, message: "⚡ [管道 fork→主 (\(effectiveKind.rawValue))] \(Redaction.clean(trimmedMsg, maxLength: 80))")
 
             var reply: DirectPipeMessage?
@@ -184,9 +209,11 @@ extension ForkFixRunner {
         )
         if sentLS {
             pipeMsg.deliveredViaLS = true
-            pipeMsg.deliveredViaHookAt = Date()
         }
         pipeMsg = try pipeStore.enqueue(pipeMsg)
+        _ = try? store.update(jobId: job.jobId) {
+            $0.lastAutoReplySignature = nil
+        }
         store.appendProgress(jobId: job.jobId, message: "⚡ [管道 主→fork (\(effectiveKind.rawValue))] \(Redaction.clean(trimmedMsg, maxLength: 80))")
 
         return SendPeerOutcome(

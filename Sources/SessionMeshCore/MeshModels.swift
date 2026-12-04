@@ -167,6 +167,7 @@ public struct ForkJobRecord: Codable, Equatable {
     public var patchPath: String?
     public var reportedToParentAt: Date?
     public var lastReportedSignature: String?
+    public var lastAutoReplySignature: String? = nil
     public var lastTranscriptOffset: UInt64? = nil
     public var conversationArchived: Bool?
     public var conversationArchivedAt: Date?
@@ -243,6 +244,7 @@ public struct ForkJobRecord: Codable, Equatable {
         self.patchPath = nil
         self.reportedToParentAt = nil
         self.lastReportedSignature = nil
+        self.lastAutoReplySignature = nil
         self.lastTranscriptOffset = nil
         self.conversationArchived = nil
         self.conversationArchivedAt = nil

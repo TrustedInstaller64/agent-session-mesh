@@ -225,7 +225,7 @@ struct AuditMergeHardeningTests {
         _ = runner.notifyParentIfPossible(jobId: "mf-mrg1", force: true)
         _ = runner.notifyParentIfPossible(jobId: "mf-mrg1", force: true)
         let mbox = runner.pipeStore.loadMailbox(for: "parent-m1")
-        #expect(mbox.count == 1 && mbox[0].deliveredViaLS && mbox[0].deliveredViaHookAt != nil)
+        #expect(mbox.count == 1 && mbox[0].deliveredViaLS && mbox[0].deliveredViaHookAt == nil)
         #expect(runner.pipeStore.consumePendingForHook(toCid: "parent-m1", includeWhenIdle: true).isEmpty)
 
         let interimSync = DirectPipeMessage(jobId: "mf-mrg1", fromCid: "f1", toCid: "parent-m1", fromRole: "fork", kind: .sync, content: "Fork 分支已完成接口定义，正在跑单测")

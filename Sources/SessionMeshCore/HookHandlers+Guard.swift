@@ -28,11 +28,12 @@ extension HookHandlers {
         guard let tc = input.toolCall else { return allowResponse }
         let targetName = (tc.name == "call_mcp_tool" ? (tc.nestedToolName ?? "") : tc.name).lowercased()
 
-        let owningJob = resolveOwningActiveForkJob(
+        let owningJob = resolveOwningForkJob(
             input: input,
             environment: environment,
             forkJobsURL: forkJobsURL,
-            endpointConfig: endpointConfig
+            endpointConfig: endpointConfig,
+            includeTerminal: true
         )
         let inFork = owningJob != nil || isForkSession(
             conversationId: input.conversationId,
@@ -60,11 +61,10 @@ extension HookHandlers {
         // 2. 双向实时管道：允许 Fork 会话调用 mesh_send_peer 仅向绑定的主分支发送消息，严禁无目标或向第三方乱发
         if targetName.contains("mesh_send_peer") {
             guard inFork else { return allowResponse }
-            if isAllowedForkPeerSend(toolCall: tc, owningJob: owningJob) {
-                return allowResponse
+            if let denyReason = checkForkPeerSendDenyReason(toolCall: tc, owningJob: owningJob) {
+                return encodeJSON(["decision": "deny", "reason": denyReason])
             }
-            let reason = "[agy-session-mesh] Fork 会话调用 mesh_send_peer 仅允许发往绑定的主分支（请传 targetId: \"parent\"）；禁止省略目标或向无关第三方会话发送消息。"
-            return encodeJSON(["decision": "deny", "reason": reason])
+            return allowResponse
         }
 
         // 3. 拦截 Fork 内部重复启动 code-reviewer；放行 claude-verifier / claude-worker / claude-explore 等集群子智能体
@@ -140,57 +140,97 @@ extension HookHandlers {
         forkJobsURL: URL,
         endpointConfig: ConversationAPI.EndpointConfig? = nil
     ) -> ForkJobRecord? {
+        resolveOwningForkJob(
+            input: input,
+            environment: environment,
+            forkJobsURL: forkJobsURL,
+            endpointConfig: endpointConfig,
+            includeTerminal: false
+        )
+    }
+
+    public static func resolveOwningForkJob(
+        input: HookInput,
+        environment: [String: String],
+        forkJobsURL: URL,
+        endpointConfig: ConversationAPI.EndpointConfig? = nil,
+        includeTerminal: Bool = true
+    ) -> ForkJobRecord? {
         let store = ForkJobStore(fileURL: forkJobsURL)
-        let activeJobs = store.loadAll().filter { !$0.state.isTerminal }
-        guard !activeJobs.isEmpty else { return nil }
+        let allJobs = store.loadAll()
+        guard !allJobs.isEmpty else { return nil }
 
         let cid = input.conversationId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let parentCid = input.parentConversationId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let rootCid = input.rootConversationId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let envJobId = environment["AGY_SESSION_MESH_JOB_ID"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let resolvedCwd = input.effectiveWorkspace.flatMap { $0.isEmpty ? nil : canonicalPath($0) }
+        var cachedAncestors: [String]?
 
-        if !envJobId.isEmpty, let byEnv = activeJobs.first(where: { $0.jobId == envJobId }) {
-            return byEnv
-        }
-        if !cid.isEmpty {
-            if let direct = activeJobs.first(where: { $0.forkConversationId == cid }) {
-                return direct
+        func ancestorsIfNeeded() -> [String] {
+            if let cachedAncestors { return cachedAncestors }
+            guard !cid.isEmpty,
+                  !allJobs.contains(where: { $0.forkConversationId == cid || ($0.descendantConversationIds?.contains(cid) == true) }),
+                  let config = endpointConfig ?? ConversationAPI.EndpointConfig.resolve() else {
+                cachedAncestors = []
+                return []
             }
-            if let cached = activeJobs.first(where: { $0.descendantConversationIds?.contains(cid) == true }) {
-                return cached
-            }
+            let fetched = ConversationAPI.resolveAncestorChain(conversationId: cid, maxDepth: 3, config: config, timeout: 0.8)
+            cachedAncestors = fetched
+            return fetched
         }
-        for ancestor in [parentCid, rootCid] where !ancestor.isEmpty {
-            if let hit = activeJobs.first(where: {
-                $0.forkConversationId == ancestor || ($0.descendantConversationIds?.contains(ancestor) == true)
-            }) {
-                cacheDescendant(cid: cid, into: hit.jobId, store: store)
-                return hit
+
+        func match(in pool: [ForkJobRecord], requireLiveWorktree: Bool) -> ForkJobRecord? {
+            guard !pool.isEmpty else { return nil }
+            if !envJobId.isEmpty, let byEnv = pool.first(where: { $0.jobId == envJobId }) {
+                return byEnv
             }
-        }
-        if let cwd = input.effectiveWorkspace, !cwd.isEmpty {
-            let resolvedCwd = canonicalPath(cwd)
-            if let byCwd = activeJobs.first(where: {
-                guard !$0.worktreePath.isEmpty else { return false }
-                let wt = canonicalPath($0.worktreePath)
-                return resolvedCwd == wt || resolvedCwd.hasPrefix(wt + "/")
-            }) {
-                cacheDescendant(cid: cid, into: byCwd.jobId, store: store)
-                return byCwd
+            if !cid.isEmpty {
+                if let direct = pool.first(where: { $0.forkConversationId == cid }) { return direct }
+                if let cached = pool.first(where: { $0.descendantConversationIds?.contains(cid) == true }) { return cached }
             }
-        }
-        if !cid.isEmpty, let config = endpointConfig ?? ConversationAPI.EndpointConfig.resolve() {
-            let ancestors = ConversationAPI.resolveAncestorChain(conversationId: cid, maxDepth: 3, config: config, timeout: 0.8)
-            for anc in ancestors {
-                if let hit = activeJobs.first(where: {
+            for ancestor in [parentCid, rootCid] where !ancestor.isEmpty {
+                if let hit = pool.first(where: {
+                    $0.forkConversationId == ancestor || ($0.descendantConversationIds?.contains(ancestor) == true)
+                }) {
+                    cacheDescendant(cid: cid, into: hit.jobId, store: store)
+                    return hit
+                }
+            }
+            if let resolvedCwd {
+                if let byCwd = pool.first(where: { job in
+                    guard !job.worktreePath.isEmpty else { return false }
+                    if requireLiveWorktree && !FileManager.default.fileExists(atPath: job.worktreePath) { return false }
+                    let wt = canonicalPath(job.worktreePath)
+                    return resolvedCwd == wt || resolvedCwd.hasPrefix(wt + "/")
+                }) {
+                    cacheDescendant(cid: cid, into: byCwd.jobId, store: store)
+                    return byCwd
+                }
+            }
+            for anc in ancestorsIfNeeded() {
+                if let hit = pool.first(where: {
                     $0.forkConversationId == anc || ($0.descendantConversationIds?.contains(anc) == true)
                 }) {
                     cacheDescendant(cid: cid, into: hit.jobId, store: store)
                     return hit
                 }
             }
+            return nil
         }
-        return nil
+
+        let nonTerminal = allJobs.filter { !$0.state.isTerminal }.sorted { $0.updatedAt > $1.updatedAt }
+        if let activeHit = match(in: nonTerminal, requireLiveWorktree: false) {
+            return activeHit
+        }
+        guard includeTerminal else { return nil }
+        let terminal = allJobs.filter { $0.state.isTerminal }.sorted { lhs, rhs in
+            let lUnarch = (lhs.conversationArchived != true)
+            let rUnarch = (rhs.conversationArchived != true)
+            if lUnarch != rUnarch { return lUnarch && !rUnarch }
+            return lhs.updatedAt > rhs.updatedAt
+        }
+        return match(in: terminal, requireLiveWorktree: true)
     }
 
     static func cacheDescendant(cid: String, into jobId: String, store: ForkJobStore) {
