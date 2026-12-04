@@ -99,7 +99,7 @@ public enum MCPToolSchemas {
         ],
         [
             "name": "mesh_merge_fork",
-            "description": "将已验收通过并经主分支审阅确认的 Fork PR 分支无损合入主分支/主工作区（或推送创建远端 PR），自动回收临时 Worktree。",
+            "description": "将已验收通过并经主分支审阅确认的 Fork PR 分支无损合入主分支/主工作区（或推送创建远端 PR），自动回收临时 Worktree；主会话收到 Fork 回复决定合入并归档时，推荐一并传入 archiveConversation: true 一步完成合入与分支对话归档。",
             "inputSchema": [
                 "type": "object",
                 "required": ["jobId"],
@@ -111,13 +111,13 @@ public enum MCPToolSchemas {
                     "baseBranch": ["type": "string", "description": "PR 目标基分支（可选）"],
                     "keepWorktree": ["type": "boolean", "description": "完成后是否保留 Worktree 目录（默认 false）"],
                     "force": ["type": "boolean", "description": "是否在未达 ready_to_merge 时强制合入（默认 false）"],
-                    "archiveConversation": ["type": "boolean", "description": "合入完成后是否同时归档对应的 Fork 分支对话（默认 false）"]
+                    "archiveConversation": ["type": "boolean", "description": "合入完成后是否同时归档对应的 Fork 分支对话（默认 false；任务已闭环无需保留对话时推荐传 true 一步合入归档）"]
                 ]
             ]
         ],
         [
             "name": "mesh_archive_fork",
-            "description": "将已完成任务的 Fork 分支对话（及派生子会话）归档以保持左侧列表整洁，支持单任务归档或按工作区批量归档已结案分支。",
+            "description": "主会话收到 Fork 回复并评估无需继续保留该 Fork 时，将其分支对话（及派生子会话）归档以保持左侧列表整洁；支持单任务归档（桌面端交互已完结的非终态任务可传 force: true，若后台仍有存活编排进程则自动拦截保护）或按工作区批量归档已结案分支。",
             "inputSchema": [
                 "type": "object",
                 "properties": [
@@ -125,7 +125,7 @@ public enum MCPToolSchemas {
                     "allCompleted": ["type": "boolean", "description": "是否批量归档所有已结案（merged/pr_created/failed/canceled）的 Fork 分支对话（默认 false）"],
                     "workspacePath": ["type": "string", "description": "批量归档时限定的工作区路径（可选）"],
                     "parentConversationId": ["type": "string", "description": "批量归档时限定的父会话 ID（可选）"],
-                    "force": ["type": "boolean", "description": "单任务归档时是否允许强制归档 ready_to_merge / needs_attention 状态的分支对话（默认 false）"]
+                    "force": ["type": "boolean", "description": "单任务归档时是否允许强制归档非终态（如 ready_to_merge / needs_attention，或无存活外部编排进程的桌面端已完结分支）对话（默认 false；后台存在存活 workerPid/childPid 时仍会拒绝）"]
                 ]
             ]
         ]
