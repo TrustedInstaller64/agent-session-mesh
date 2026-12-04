@@ -63,33 +63,44 @@ extension HookHandlers {
         }
 
         let parentMailbox = pipeStore.loadMailbox(for: parentCid)
+        let forkMailbox = pipeStore.loadMailbox(for: sessionId)
         let inboundPipeMsg: DirectPipeMessage? = extracted.inboundMsgId.flatMap { msgId in
-            pipeStore.loadMailbox(for: sessionId).first(where: { $0.msgId == msgId })
+            forkMailbox.first(where: { $0.msgId == msgId })
         }
-        let inboundRefTime = inboundPipeMsg?.createdAt ?? extracted.inboundTimestamp
+        let latestMainInboundAt = forkMailbox
+            .filter { $0.jobId == job.jobId && ($0.fromRole == "main" || $0.fromRole == "ui") }
+            .map(\.createdAt)
+            .max()
+        let answeredQuestionIds = Set(forkMailbox.compactMap { msg -> String? in
+            guard msg.jobId == job.jobId, msg.kind == .answer else { return nil }
+            return msg.replyTo
+        })
+        let inboundRefTime = [inboundPipeMsg?.createdAt, extracted.inboundTimestamp, latestMainInboundAt].compactMap { $0 }.max()
 
         if let prevSig = job.lastAutoReplySignature, prevSig.hasPrefix("manual:") {
             let manualId = String(prevSig.dropFirst("manual:".count))
-            if let manualMsg = parentMailbox.first(where: { $0.msgId == manualId && $0.jobId == job.jobId }) {
+            if let manualMsg = parentMailbox.first(where: { $0.msgId == manualId && $0.jobId == job.jobId }),
+               !answeredQuestionIds.contains(manualId) {
                 var hasNewerInbound = false
                 if let inId = extracted.inboundMsgId, !inId.isEmpty,
                    manualMsg.replyTo != inId,
-                   let inCreated = inboundPipeMsg?.createdAt,
+                   let inCreated = inboundRefTime,
                    inCreated > manualMsg.createdAt {
                     hasNewerInbound = true
                 } else if extracted.inboundMsgId == nil,
-                          let inTs = extracted.inboundTimestamp,
+                          let inTs = inboundRefTime,
                           inTs > manualMsg.createdAt.addingTimeInterval(1.0) {
                     hasNewerInbound = true
                 }
-                if !hasNewerInbound {
-                    return nil
-                }
+                if !hasNewerInbound { return nil }
             }
         }
 
         let forkReplies = parentMailbox.filter {
-            $0.jobId == job.jobId && $0.fromRole == "fork" && $0.isTerminalReport != true
+            $0.jobId == job.jobId
+                && $0.fromRole == "fork"
+                && $0.isTerminalReport != true
+                && !($0.kind == .question && answeredQuestionIds.contains($0.msgId))
         }
         if let inId = extracted.inboundMsgId, !inId.isEmpty {
             if forkReplies.contains(where: { $0.replyTo == inId }) { return nil }
@@ -147,10 +158,11 @@ extension HookHandlers {
     }
 
     static func hasLiveExternalWorker(job: ForkJobRecord) -> Bool {
-        guard job.state.isActive, let pid = job.workerPid, pid > 1 else {
-            return false
+        guard job.state.isActive else { return false }
+        for pid in [job.workerPid, job.childPid].compactMap({ $0 }) where pid > 1 {
+            if Darwin.kill(pid, 0) == 0 || errno == EPERM { return true }
         }
-        return Darwin.kill(pid, 0) == 0 || errno == EPERM
+        return false
     }
 
     static func extractLatestTurnSubstantiveReply(from transcriptURL: URL) -> ExtractedTurnReply? {

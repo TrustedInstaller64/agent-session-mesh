@@ -102,6 +102,7 @@ public enum HookHandlers {
                 let pending = pipeStore.consumePendingForHook(
                     toCid: sessionId,
                     includeWhenIdle: true,
+                    waitForLSWindowOnStop: true,
                     transcriptURL: transcriptURL,
                     now: now
                 )

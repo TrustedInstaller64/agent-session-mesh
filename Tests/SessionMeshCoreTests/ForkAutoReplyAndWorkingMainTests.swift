@@ -284,6 +284,31 @@ struct ForkAutoReplyAndWorkingMainTests {
             DirectPipeMessage(msgId: "mp-dir-check", jobId: "mf-ar2-01", fromCid: "main-parent-ar2", toCid: "fork-top-ar2", fromRole: "main", kind: .directive, content: "执行核查")
         ])
         #expect(formattedInbound.contains("【固定流程】本轮执行完毕结束前，必须调用 mesh_send_peer(targetId: \"parent\", jobId: \"mf-ar2-01\", kind: \"sync\", delivery: \"direct\", replyTo: \"mp-dir-check\""))
+
+        // 6. 验证中途 question 经本地管道获 answer（未写入 transcript）后，本轮最终完成 Stop 仍能正常自动回传（F3 回归）
+        let qOut = try runner.sendPeerMessage(
+            targetId: "parent",
+            message: "中途请示：返回码用什么？",
+            callerCid: "fork-top-ar2",
+            callerRole: "fork",
+            callerJobId: "mf-ar2-01",
+            kind: .question
+        )
+        _ = try runner.sendPeerMessage(
+            targetId: "mf-ar2-01",
+            message: "返回 200",
+            callerCid: "main-parent-ar2",
+            callerRole: "main",
+            kind: .answer,
+            replyTo: qOut.msgId
+        )
+        _ = runner.pipeStore.findAndConsumeReply(toCid: "fork-top-ar2", replyToMsgId: qOut.msgId, now: Date())
+        try writeTranscript([
+            ["type": "USER_INPUT", "content": "第 4 轮初始目标（中途同步问答未落入 transcript）"],
+            ["type": "AGENT_RESPONSE", "content": "已按 200 返回码完成全部实现与自测。"]
+        ])
+        #expect(HookHandlers.handle(topStop, now: Date().addingTimeInterval(2), environment: [:], rosterURL: rosterURL, forkJobsURL: jobsURL, pipesDirURL: pipesDir, logURL: logURL, endpointConfig: endpoint, extraSessions: { [] }) == "{}")
+        #expect(runner.pipeStore.loadMailbox(for: "main-parent-ar2").last?.content == "已按 200 返回码完成全部实现与自测。")
     }
 
     @Test func ar3WorkingMainSessionZeroDuplicateWhenInTranscriptAnd3sFallbackOnPreInvocationAndStop() throws {
@@ -353,7 +378,40 @@ struct ForkAutoReplyAndWorkingMainTests {
         #expect(preFallbackOut.contains("injectSteps") && preFallbackOut.contains("mp-ar3-pre-fb") && preFallbackOut.contains("PreInvocation 3秒兜底补投消息"))
         #expect(HookHandlers.handle(mainPre, now: t0.addingTimeInterval(14.0), environment: [:], rosterURL: rosterURL, forkJobsURL: jobsURL, pipesDirURL: pipesDir, logURL: logURL, extraSessions: { [] }) == "{}")
 
-        // (C) 工作态主会话即将结束回合进入 Stop Hook：>= 3.0s 仍未入 transcript，Stop 返回 decision:"continue" 强制唤醒补投
+        // (C) 工作态主会话即将结束回合进入 Stop Hook：
+        //     1) 即使 age < 3.0s（如仅 1.0s）且 LS 吞信未写入 transcript，Stop 短暂复检窗口届满后立即返回 decision:"continue" 唤醒主会话（消除 <3s 停机漏收盲区 F2）；
+        //     2) 若复检窗口内 LS 写入了 transcript，则零双投返回 "{}"。
+        let msgStopLateLS = DirectPipeMessage(
+            msgId: "mp-ar3-stop-latels",
+            jobId: "mf-ar3",
+            fromCid: "fork-ar3",
+            toCid: "main-working-cid",
+            fromRole: "fork",
+            kind: .sync,
+            delivery: .direct,
+            content: "Stop 窗口内延迟落入轨迹消息",
+            createdAt: t0.addingTimeInterval(20),
+            deliveredViaLS: true,
+            deliveredViaHookAt: nil
+        )
+        _ = try pipeStore.enqueue(msgStopLateLS)
+        Thread.detachNewThread {
+            usleep(120_000)
+            let appended = "{\"type\":\"SYSTEM_MESSAGE\",\"content\":\"[⚡ MESH-DIRECT-PIPE msgId=mp-ar3-stop-latels] ok\"}\n"
+            if let existing = try? String(contentsOf: mainTranscriptURL, encoding: .utf8) {
+                try? (existing + appended).write(to: mainTranscriptURL, atomically: true, encoding: .utf8)
+            }
+        }
+        let mainStop = HookInput(
+            event: .stop,
+            conversationId: "main-working-cid",
+            transcriptPath: mainTranscriptURL.path,
+            cwd: root.path,
+            terminationReason: "NO_TOOL_CALL"
+        )
+        #expect(HookHandlers.handle(mainStop, now: t0.addingTimeInterval(20.5), environment: [:], rosterURL: rosterURL, forkJobsURL: jobsURL, pipesDirURL: pipesDir, logURL: logURL, extraSessions: { [] }) == "{}")
+        #expect(pipeStore.loadMailbox(for: "main-working-cid").first(where: { $0.msgId == "mp-ar3-stop-latels" })?.deliveredViaHookAt != nil)
+
         let msgStopFallback = DirectPipeMessage(
             msgId: "mp-ar3-stop-fb",
             jobId: "mf-ar3",
@@ -362,23 +420,15 @@ struct ForkAutoReplyAndWorkingMainTests {
             fromRole: "fork",
             kind: .sync,
             delivery: .direct,
-            content: "Stop Hook 3秒防漏信兜底唤醒消息",
-            createdAt: t0.addingTimeInterval(20),
+            content: "Stop Hook 窗口内防休眠兜底唤醒消息",
+            createdAt: t0.addingTimeInterval(22.2),
             deliveredViaLS: true,
             deliveredViaHookAt: nil
         )
         _ = try pipeStore.enqueue(msgStopFallback)
-        let mainStop = HookInput(
-            event: .stop,
-            conversationId: "main-working-cid",
-            transcriptPath: mainTranscriptURL.path,
-            cwd: root.path,
-            terminationReason: "NO_TOOL_CALL"
-        )
-        #expect(HookHandlers.handle(mainStop, now: t0.addingTimeInterval(21.0), environment: [:], rosterURL: rosterURL, forkJobsURL: jobsURL, pipesDirURL: pipesDir, logURL: logURL, extraSessions: { [] }) == "{}")
-        let stopFallbackOut = HookHandlers.handle(mainStop, now: t0.addingTimeInterval(23.0), environment: [:], rosterURL: rosterURL, forkJobsURL: jobsURL, pipesDirURL: pipesDir, logURL: logURL, extraSessions: { [] })
-        #expect(stopFallbackOut.contains("\"decision\":\"continue\"") && stopFallbackOut.contains("mp-ar3-stop-fb") && stopFallbackOut.contains("Stop Hook 3秒防漏信兜底唤醒消息"))
-        #expect(HookHandlers.handle(mainStop, now: t0.addingTimeInterval(24.0), environment: [:], rosterURL: rosterURL, forkJobsURL: jobsURL, pipesDirURL: pipesDir, logURL: logURL, extraSessions: { [] }) == "{}")
+        let stopFallbackOut = HookHandlers.handle(mainStop, now: t0.addingTimeInterval(24.0), environment: [:], rosterURL: rosterURL, forkJobsURL: jobsURL, pipesDirURL: pipesDir, logURL: logURL, extraSessions: { [] })
+        #expect(stopFallbackOut.contains("\"decision\":\"continue\"") && stopFallbackOut.contains("mp-ar3-stop-fb") && stopFallbackOut.contains("Stop Hook 窗口内防休眠兜底唤醒消息"))
+        #expect(HookHandlers.handle(mainStop, now: t0.addingTimeInterval(24.5), environment: [:], rosterURL: rosterURL, forkJobsURL: jobsURL, pipesDirURL: pipesDir, logURL: logURL, extraSessions: { [] }) == "{}")
 
         // (D) 守护 Sources/SessionMeshCore/*.swift 全部严格 < 300 行红线
         let repoRoot = URL(fileURLWithPath: #filePath)

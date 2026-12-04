@@ -25,6 +25,19 @@ extension ForkFixRunner {
         guard !job.worktreePath.isEmpty, FileManager.default.fileExists(atPath: job.worktreePath) else {
             throw WorktreeError.gitFailed("隔离 Worktree 已不存在，无法继续投递消息")
         }
+        let claimedWorkerPid = (job.workerPid == nil)
+        if claimedWorkerPid {
+            if let updated = try store.update(jobId: jobId, mutate: {
+                $0.workerPid = ProcessInfo.processInfo.processIdentifier
+            }) {
+                job = updated
+            }
+        }
+        defer {
+            if claimedWorkerPid {
+                _ = try? store.update(jobId: jobId) { $0.workerPid = nil }
+            }
+        }
 
         do {
             if monitorOnly,

@@ -63,6 +63,7 @@ public struct DirectPipeStore {
     public static let maxMessagesPerMailbox = 100
     public static let transcriptTailBytes: UInt64 = 128 * 1024
     public static let lsDeliveryFallbackDelay: TimeInterval = 3.0
+    public static let maxStopLSGraceWait: TimeInterval = 2.0
 
     public let directoryURL: URL
 
@@ -120,6 +121,8 @@ public struct DirectPipeStore {
     public func consumePendingForHook(
         toCid: String,
         includeWhenIdle: Bool,
+        waitForLSWindowOnStop: Bool = false,
+        maxStopWaitSeconds: TimeInterval = Self.maxStopLSGraceWait,
         transcriptURL: URL? = nil,
         now: Date = Date()
     ) -> [DirectPipeMessage] {
@@ -127,9 +130,38 @@ public struct DirectPipeStore {
               FileManager.default.fileExists(atPath: url.path) else {
             return []
         }
-        let transcriptTail = transcriptURL.flatMap { Self.readTailUTF8(of: $0) } ?? ""
+        var transcriptTail = transcriptURL.flatMap { Self.readTailUTF8(of: $0) } ?? ""
+        if waitForLSWindowOnStop {
+            let snapshot = loadMailbox(for: toCid)
+            let pendingInWindow = snapshot.filter { msg in
+                guard msg.deliveredViaHookAt == nil, msg.deliveredViaLS else { return false }
+                if !includeWhenIdle && msg.delivery == .whenIdle { return false }
+                if !transcriptTail.isEmpty && transcriptTail.contains(msg.msgId) { return false }
+                return now.timeIntervalSince(msg.createdAt) < Self.lsDeliveryFallbackDelay
+            }
+            if !pendingInWindow.isEmpty, let transcriptURL {
+                let maxRemaining = pendingInWindow.map {
+                    Self.lsDeliveryFallbackDelay - max(0, now.timeIntervalSince($0.createdAt))
+                }.max() ?? 0
+                let waitBudget = min(max(0, maxRemaining), max(0, maxStopWaitSeconds))
+                if waitBudget > 0 {
+                    let deadline = Date().addingTimeInterval(waitBudget)
+                    while Date() < deadline {
+                        let slice = min(0.1, max(0.01, deadline.timeIntervalSinceNow))
+                        usleep(useconds_t(slice * 1_000_000))
+                        transcriptTail = Self.readTailUTF8(of: transcriptURL) ?? ""
+                        if !transcriptTail.isEmpty && pendingInWindow.allSatisfy({ transcriptTail.contains($0.msgId) }) {
+                            break
+                        }
+                    }
+                }
+            }
+        }
         return (try? FileLock.withExclusiveLock(at: url) {
             var list = readUnlocked(at: url)
+            if let transcriptURL {
+                transcriptTail = Self.readTailUTF8(of: transcriptURL) ?? transcriptTail
+            }
             var toInject: [DirectPipeMessage] = []
             var mutated = false
             for idx in list.indices {
@@ -142,7 +174,7 @@ public struct DirectPipeStore {
                 if !includeWhenIdle && list[idx].delivery == .whenIdle {
                     continue
                 }
-                if list[idx].deliveredViaLS && now.timeIntervalSince(list[idx].createdAt) < Self.lsDeliveryFallbackDelay {
+                if list[idx].deliveredViaLS && !waitForLSWindowOnStop && now.timeIntervalSince(list[idx].createdAt) < Self.lsDeliveryFallbackDelay {
                     continue
                 }
                 list[idx].deliveredViaHookAt = now
