@@ -51,6 +51,8 @@ extension ForkFixRunner {
                     $0.state = .fixing
                     $0.currentRound = round
                     $0.fixSummary = ""
+                    $0.reportedToParentAt = nil
+                    $0.lastReportedSignature = nil
                 }) {
                     job = updated
                 }

@@ -54,10 +54,13 @@ public enum TranscriptDigest {
         return size
     }
 
-    /// 从尾部回溯定位最后一条新轮次输入（`USER_INPUT` 或主分支直达管道 `SYSTEM_MESSAGE`）行之后的精确字节偏移，消除 `monitorOnly` 投递后跳至 EOF 漏读同轮事件。
+    /// 从尾部回溯定位最后一条新轮次输入行之后的精确字节偏移；支持水位下界、期望消息特征匹配与旧轮摘要比对防止倒带重放已完成旧轮次。
     public static func offsetAfterLatestUserTurn(
         conversationId: String,
-        brainRoots: [URL] = AppPaths.brainRoots
+        brainRoots: [URL] = AppPaths.brainRoots,
+        minOffset: UInt64? = nil,
+        expectedMessage: String? = nil,
+        priorAssistantSummary: String? = nil
     ) -> UInt64? {
         guard let fileURL = locateTranscript(conversationId: conversationId, brainRoots: brainRoots),
               let handle = try? FileHandle(forReadingFrom: fileURL) else {
@@ -66,31 +69,68 @@ public enum TranscriptDigest {
         defer { try? handle.close() }
         let fileSize = (try? handle.seekToEnd()) ?? 0
         guard fileSize > 0 else { return 0 }
+        let floorOffset: UInt64 = {
+            guard let minOffset else { return 0 }
+            return minOffset <= fileSize ? minOffset : 0
+        }()
         let windowStart = fileSize > tailByteLimit ? (fileSize - tailByteLimit) : 0
-        try? handle.seek(toOffset: windowStart)
+        let seekStart = max(windowStart, floorOffset)
+        try? handle.seek(toOffset: seekStart)
         guard let data = try? handle.readToEnd(), !data.isEmpty else { return fileSize }
 
+        let expectedNeedle = normalizeWhitespace(expectedMessage ?? "")
+        let needlePrefix = expectedNeedle.isEmpty ? "" : String(expectedNeedle.prefix(48))
+
         var cursor = data.startIndex
-        if windowStart > 0, let firstNL = data.firstIndex(of: 0x0A) {
+        if seekStart > 0 && seekStart == windowStart && floorOffset < windowStart,
+           let firstNL = data.firstIndex(of: 0x0A) {
             cursor = data.index(after: firstNL)
         }
+
         var latestTurnEndOffset: UInt64?
+        var assistantAfterLatestInput: String?
         while cursor < data.endIndex {
+            let lineStartBytes = seekStart + UInt64(data.distance(from: data.startIndex, to: cursor))
             let lineEnd = data[cursor...].firstIndex(of: 0x0A) ?? data.endIndex
             let lineSlice = data[cursor..<lineEnd]
             let nextCursor = lineEnd < data.endIndex ? data.index(after: lineEnd) : data.endIndex
-            if !lineSlice.isEmpty,
+            if lineStartBytes >= floorOffset,
+               !lineSlice.isEmpty,
                let obj = try? JSONSerialization.jsonObject(with: Data(lineSlice)) as? [String: Any] {
                 let type = (obj["type"] as? String) ?? ""
                 let content = (obj["content"] as? String) ?? ""
-                if type == "USER_INPUT" || (type == "SYSTEM_MESSAGE" && content.contains("MESH-DIRECT-PIPE")) {
-                    let relBytes = data.distance(from: data.startIndex, to: nextCursor)
-                    latestTurnEndOffset = windowStart + UInt64(relBytes)
+                let isInputTurn = (type == "USER_INPUT") || (type == "SYSTEM_MESSAGE" && content.contains("MESH-DIRECT-PIPE"))
+                if isInputTurn {
+                    let matchesExpected = needlePrefix.isEmpty || normalizeWhitespace(content).contains(needlePrefix)
+                    if matchesExpected {
+                        latestTurnEndOffset = seekStart + UInt64(data.distance(from: data.startIndex, to: nextCursor))
+                        assistantAfterLatestInput = nil
+                    }
+                } else if latestTurnEndOffset != nil && (type == "PLANNER_RESPONSE" || type == "AGENT_RESPONSE") {
+                    let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty { assistantAfterLatestInput = trimmed }
                 }
             }
             cursor = nextCursor
         }
-        return latestTurnEndOffset ?? fileSize
+
+        guard let candidateOffset = latestTurnEndOffset else { return fileSize }
+        if minOffset == nil && needlePrefix.isEmpty,
+           let postReply = assistantAfterLatestInput,
+           let rawPrior = priorAssistantSummary?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawPrior.isEmpty {
+            let priorCore = rawPrior.hasPrefix("…") ? String(rawPrior.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines) : rawPrior
+            let tailProbe = String(priorCore.suffix(min(80, priorCore.count)))
+            let sanitizedReply = Redaction.sanitizeMultilineTail(postReply, maxLength: 1000)
+            if !tailProbe.isEmpty && (sanitizedReply == rawPrior || postReply.hasSuffix(tailProbe) || sanitizedReply.hasSuffix(tailProbe)) {
+                return fileSize
+            }
+        }
+        return candidateOffset
+    }
+
+    private static func normalizeWhitespace(_ text: String) -> String {
+        text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
     public static func extractSummary(

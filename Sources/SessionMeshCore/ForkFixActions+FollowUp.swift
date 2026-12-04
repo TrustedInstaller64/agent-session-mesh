@@ -31,15 +31,22 @@ extension ForkFixRunner {
                job.executionMode == "gui",
                let forkCid = job.forkConversationId, !forkCid.isEmpty,
                let lsConfig = endpointProvider() {
+                let priorMinOffset = job.lastTranscriptOffset
+                let priorSummary = job.fixSummary
                 let monitorStartOffset = TranscriptDigest.offsetAfterLatestUserTurn(
                     conversationId: forkCid,
-                    brainRoots: brainRoots
+                    brainRoots: brainRoots,
+                    minOffset: priorMinOffset,
+                    expectedMessage: message,
+                    priorAssistantSummary: priorSummary
                 )
                 let previousUpdateTime = ConversationAPI.getConversation(conversationId: forkCid, config: lsConfig)?.updateTime
                 if let updated = try store.update(jobId: jobId, mutate: {
                     $0.state = .fixing
                     $0.error = nil
                     $0.fixSummary = ""
+                    $0.reportedToParentAt = nil
+                    $0.lastReportedSignature = nil
                 }) {
                     job = updated
                 }
@@ -87,6 +94,8 @@ extension ForkFixRunner {
                 $0.state = .fixing
                 $0.error = nil
                 $0.fixSummary = ""
+                $0.reportedToParentAt = nil
+                $0.lastReportedSignature = nil
             }) {
                 job = updated
             }

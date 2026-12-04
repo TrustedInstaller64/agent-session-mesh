@@ -159,7 +159,11 @@ public final class ForkFixRunner {
                 if let updated = try store.update(jobId: jobId, mutate: {
                     $0.state = .fixing
                     $0.currentRound = round
-                    if round > 1 { $0.fixSummary = "" }
+                    if round > 1 {
+                        $0.fixSummary = ""
+                        $0.reportedToParentAt = nil
+                        $0.lastReportedSignature = nil
+                    }
                 }) {
                     job = updated
                 }

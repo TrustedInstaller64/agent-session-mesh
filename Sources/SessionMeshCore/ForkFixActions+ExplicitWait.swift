@@ -33,6 +33,10 @@ extension ForkFixRunner {
         var sawRunning = false
         var sawPlannerText = false
         var readOffset: UInt64 = 0
+        defer {
+            let consumedOffset = readOffset
+            _ = try? store.update(jobId: jobId) { $0.lastTranscriptOffset = consumedOffset }
+        }
         var pendingBuffer = Data()
         var pendingSubagents: [String: Date] = [:]
         var pendingTasks: [String: Date] = [:]

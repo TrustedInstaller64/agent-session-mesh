@@ -229,4 +229,59 @@ struct Round2ReviewFixesTests {
         #expect(try guardCheck("agy-session-mesh send --target-id parent --job-id mf-cli01 --kind question --message ok", cwd: wt.path) == "{\"decision\":\"allow\"}")
         #expect(try guardCheck("rm -f app.txt && cd \"\(wt.path)\"", cwd: repo.path).contains("\"decision\":\"deny\""))
     }
+
+    @Test func monitorOnlyNeverRewindsCompletedRoundAndSameRoundFollowUpReNotifiesParent() throws {
+        let root = try TestSandbox.makeTempDir(prefix: "r2-ab-rewind-renotify")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let repo = try TestSandbox.makeGitRepo(in: root)
+        let brainRoot = root.appendingPathComponent("brain", isDirectory: true)
+        let jobsURL = root.appendingPathComponent("fork-jobs.json")
+        let wtRoot = root.appendingPathComponent("worktrees", isDirectory: true)
+        let store = ForkJobStore(fileURL: jobsURL)
+
+        // (A) 新指令尚未落盘时：无论凭 minOffset、expectedMessage 还是无水位 priorAssistantSummary 重合，均返回 EOF 不倒带旧轮
+        let forkCid = "fork-gui-explicit-001"
+        let logsDir = brainRoot.appendingPathComponent("\(forkCid)/.system_generated/logs", isDirectory: true)
+        try FileManager.default.createDirectory(at: logsDir, withIntermediateDirectories: true)
+        let transcriptURL = logsDir.appendingPathComponent("transcript.jsonl")
+        let round1Transcript = [
+            #"{"type":"USER_INPUT","content":"第1轮已完成输入"}"#,
+            #"{"type":"AGENT_RESPONSE","content":"第1轮已完成旧总结内容"}"#
+        ].joined(separator: "\n") + "\n"
+        try round1Transcript.write(to: transcriptURL, atomically: true, encoding: .utf8)
+        let eofSize = UInt64(Data(round1Transcript.utf8).count)
+
+        #expect(TranscriptDigest.offsetAfterLatestUserTurn(conversationId: forkCid, brainRoots: [brainRoot], minOffset: eofSize) == eofSize)
+        #expect(TranscriptDigest.offsetAfterLatestUserTurn(conversationId: forkCid, brainRoots: [brainRoot], expectedMessage: "尚未落盘的新追加指令") == eofSize)
+        #expect(TranscriptDigest.offsetAfterLatestUserTurn(conversationId: forkCid, brainRoots: [brainRoot], priorAssistantSummary: "第1轮已完成旧总结内容") == eofSize)
+
+        // (A)+(B) 实跑连续两次 sendFollowUp(monitorOnly: true, runReview: false)
+        let prep = try WorktreeManager.prepareWorktree(jobId: "mf-ab-01", workspacePath: repo.path, worktreesRoot: wtRoot)
+        defer { WorktreeManager.cleanupWorktree(repoRoot: repo.path, worktreePath: prep.worktreePath, branchName: prep.branchName, deleteBranch: true, allowedRoot: wtRoot) }
+        var guiJob = ForkJobRecord(jobId: "mf-ab-01", parentConversationId: "parent-ab-main", projectRoot: repo.path, workspacePath: repo.path, title: "ab", goal: "g", executionMode: "gui")
+        guiJob.forkConversationId = forkCid
+        guiJob.worktreePath = prep.worktreePath
+        guiJob.baselineCommit = prep.baselineCommit
+        guiJob.fixSummary = "第1轮已完成旧总结内容"
+        guiJob.lastTranscriptOffset = eofSize
+        guiJob.state = .readyToMerge
+        _ = try store.upsert(guiJob)
+
+        let ls = try MockConversationServer.start(in: root.appendingPathComponent("ls", isDirectory: true), finalRunState: "RUN_STATE_IDLE")
+        defer { AgyStreamParser.terminateProcessTree(rootPid: ls.process.processIdentifier) }
+        let runner = ForkFixRunner(
+            store: store, worktreesRoot: wtRoot, agyExecutable: "/bin/echo",
+            endpointProvider: { ConversationAPI.EndpointConfig(address: "127.0.0.1:\(ls.port)", csrfToken: "tok") },
+            brainRoots: [brainRoot], explicitPollInterval: 0.06, explicitIdleGraceSeconds: 0.2
+        )
+        let firstDone = try runner.sendFollowUp(jobId: "mf-ab-01", message: "尚未落盘指令1", runReview: false, monitorOnly: true)
+        #expect(firstDone.state == .readyToMerge && firstDone.fixSummary.isEmpty && firstDone.lastTranscriptOffset == eofSize)
+        #expect(runner.pipeStore.loadMailbox(for: "parent-ab-main").count == 1)
+
+        let round2Transcript = round1Transcript + #"{"type":"USER_INPUT","content":"新落盘指令2"}"# + "\n" + #"{"type":"AGENT_RESPONSE","content":"第2次同round追加新总结"}"# + "\n"
+        try round2Transcript.write(to: transcriptURL, atomically: true, encoding: .utf8)
+        let secondDone = try runner.sendFollowUp(jobId: "mf-ab-01", message: "新落盘指令2", runReview: false, monitorOnly: true)
+        #expect(secondDone.state == .readyToMerge && secondDone.fixSummary == "第2次同round追加新总结" && (secondDone.lastTranscriptOffset ?? 0) > eofSize)
+        #expect(runner.pipeStore.loadMailbox(for: "parent-ab-main").count == 2)
+    }
 }
