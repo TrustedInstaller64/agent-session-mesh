@@ -25,7 +25,9 @@ struct ForkFixRunnerTests {
         app_file = cwd / "app.txt"
 
         if not is_review:
-            assert os.environ.get("AGY_CODE_REVIEW_NO_MCP") == "1"
+            assert os.environ.get("AGY_CODE_REVIEW_NO_MCP") != "1"
+            assert os.environ.get("AGY_SESSION_MESH_ROLE") == "fork"
+            assert os.environ.get("AGY_SESSION_MESH_JOB_ID", "").startswith("mf-")
             if "--resume" in args:
                 idx = args.index("--resume")
                 Path("\(markerFile.path)").write_text(args[idx + 1], encoding="utf-8")
@@ -39,6 +41,7 @@ struct ForkFixRunnerTests {
                 print(json.dumps({"event": "result", "result": {"response": "第1轮已初步修改"}}))
         else:
             assert os.environ.get("AGY_CODE_REVIEW_NO_MCP") == "1"
+            assert os.environ.get("AGY_SESSION_MESH_JOB_ID", "").startswith("mf-")
             content = app_file.read_text(encoding="utf-8")
             if "42" in content:
                 rep = {"verdict": "APPROVE", "summary": "二次复审通过，全部阻塞项已解决。", "findings": []}
@@ -105,12 +108,13 @@ struct ForkFixRunnerTests {
         #!/usr/bin/env python3
         import json, os, sys
         from pathlib import Path
-        assert os.environ.get("AGY_CODE_REVIEW_NO_MCP") == "1"
         args = sys.argv[1:]
         if "--agent" in args and "code-reviewer" in args:
+            assert os.environ.get("AGY_CODE_REVIEW_NO_MCP") == "1"
             rep = {"verdict": "APPROVE", "summary": "ok", "findings": []}
             print(json.dumps({"event": "result", "result": {"response": json.dumps(rep)}}))
         else:
+            assert os.environ.get("AGY_CODE_REVIEW_NO_MCP") != "1"
             (Path.cwd() / "app.txt").write_text("line1\\nbuggy_value = 88\\nline3\\n", encoding="utf-8")
             print(json.dumps({"event": "result", "result": {"conversation_id": "fc-auto", "response": "done"}}))
         """

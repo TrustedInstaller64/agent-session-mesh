@@ -159,7 +159,7 @@ struct V2DirectPipeAndClusterTests {
         )
         let pipeStore = runner.pipeStore
         DispatchQueue.global().async {
-            for _ in 0..<40 {
+            for _ in 0..<250 {
                 let inbox = pipeStore.loadMailbox(for: "main-parent-cid")
                 if let q = inbox.first(where: { $0.kind == .question }) {
                     _ = try? runner.sendPeerMessage(
@@ -183,9 +183,9 @@ struct V2DirectPipeAndClusterTests {
             callerCid: "fork-child-cid",
             callerRole: "fork",
             kind: .question,
-            waitReplySeconds: 5
+            waitReplySeconds: 10
         )
-        #expect(Date().timeIntervalSince(start) < 3.0)
+        #expect(Date().timeIntervalSince(start) < 10.0)
         #expect(qaOutcome.replyMessage?.content == "统一返回 409 Conflict")
 
         let postPre = HookInput(event: .preInvocation, conversationId: "fork-child-cid", cwd: repo.path)

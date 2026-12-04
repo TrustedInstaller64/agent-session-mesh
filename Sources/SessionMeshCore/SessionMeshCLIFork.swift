@@ -1,7 +1,17 @@
 import Foundation
 
 extension SessionMeshCLI {
-    static func runForkFix(_ args: [String], runner customRunner: ForkFixRunner? = nil) -> Int32 {
+    static func runForkFix(
+        _ args: [String],
+        environment env: [String: String] = ProcessInfo.processInfo.environment,
+        cwd: String = FileManager.default.currentDirectoryPath,
+        runner customRunner: ForkFixRunner? = nil
+    ) -> Int32 {
+        let runner = customRunner ?? ForkFixRunner()
+        if isForkCaller(environment: env, cwd: cwd, runner: runner, checkDefaultWorktreesRoot: customRunner == nil) {
+            writeErr("Fork 隔离会话禁止调用 fork-fix")
+            return 1
+        }
         let flags = parseFlags(args)
         let wait = flags.booleans.contains("wait")
         var req: ForkFixRequest
@@ -22,7 +32,7 @@ extension SessionMeshCLI {
             }
             req = decoded
         } else {
-            let ws = flags.values["workspace"] ?? FileManager.default.currentDirectoryPath
+            let ws = flags.values["workspace"] ?? cwd
             req = ForkFixRequest(
                 workspacePath: ws,
                 parentConversationId: flags.values["cid"],
@@ -41,7 +51,6 @@ extension SessionMeshCLI {
             )
         }
 
-        let runner = customRunner ?? ForkFixRunner()
         do {
             let job: ForkJobRecord
             if wait {
@@ -76,6 +85,7 @@ extension SessionMeshCLI {
     static func runSend(
         _ args: [String],
         environment env: [String: String] = ProcessInfo.processInfo.environment,
+        cwd: String = FileManager.default.currentDirectoryPath,
         runner customRunner: ForkFixRunner? = nil
     ) -> Int32 {
         let flags = parseFlags(args)
@@ -90,6 +100,13 @@ extension SessionMeshCLI {
             writeErr("缺少 --message")
             return 1
         }
+        let activeRunner = customRunner ?? ForkFixRunner()
+        let callerIsFork = isForkCaller(
+            environment: env,
+            cwd: cwd,
+            runner: activeRunner,
+            checkDefaultWorktreesRoot: customRunner == nil
+        )
         let hasDirectFlags = flags.values["kind"] != nil
             || flags.values["reply-to"] != nil
             || flags.values["delivery"] != nil
@@ -98,24 +115,64 @@ extension SessionMeshCLI {
             || flags.values["role"] != nil
         do {
             if hasDirectFlags && !monitorOnly {
-                let kind = flags.values["kind"].flatMap(DirectPipeMessageKind.init(rawValue:))
+                if let rawKind = flags.values["kind"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !rawKind.isEmpty,
+                   DirectPipeMessageKind(rawValue: rawKind.lowercased()) == nil {
+                    writeErr("非法的 --kind 参数：\(rawKind)")
+                    return 1
+                }
+                let kind = flags.values["kind"].flatMap { DirectPipeMessageKind(rawValue: $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) }
                 let delivery = flags.values["delivery"].flatMap(DirectPipeDelivery.init(rawValue:)) ?? .direct
                 let waitSec = flags.values["wait-reply"].flatMap(Int.init) ?? 0
                 let envJobId = env["AGY_SESSION_MESH_JOB_ID"]?.trimmingCharacters(in: .whitespacesAndNewlines)
                 let flagJobId = flags.values["job-id"]?.trimmingCharacters(in: .whitespacesAndNewlines)
-                if let envJobId, !envJobId.isEmpty,
-                   let flagJobId, !flagJobId.isEmpty,
-                   flagJobId.lowercased() != "parent",
-                   flagJobId != envJobId {
+                let trimmedTarget = targetId.trimmingCharacters(in: .whitespacesAndNewlines)
+
+                var effectiveCallerRole = flags.values["role"] ?? env["AGY_SESSION_MESH_ROLE"]
+                var effectiveCallerJobId = (envJobId?.isEmpty == false) ? envJobId : flagJobId
+
+                if callerIsFork {
+                    if let rawRole = flags.values["role"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !rawRole.isEmpty,
+                       rawRole.lowercased() != "fork" {
+                        writeErr("Fork 隔离会话禁止伪造 --role=\(rawRole)")
+                        return 1
+                    }
+                    if let k = kind, (k == .directive || k == .answer) {
+                        writeErr("Fork 隔离会话禁止发送 kind=\(k.rawValue) 冒充主分支")
+                        return 1
+                    }
+                    guard let boundJob = resolveOwningForkJob(environment: env, cwd: cwd, runner: activeRunner) else {
+                        writeErr("无法唯一确定当前 Fork 会话归属的任务记录，拒绝执行 send")
+                        return 1
+                    }
+                    if let flagJobId, !flagJobId.isEmpty, flagJobId.lowercased() != "parent", flagJobId != boundJob.jobId {
+                        writeErr("传入的 --job-id (\(flagJobId)) 与当前绑定任务 (\(boundJob.jobId)) 冲突")
+                        return 1
+                    }
+                    let parentCid = boundJob.parentConversationId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let isAllowedTarget = trimmedTarget.lowercased() == "parent"
+                        || trimmedTarget == boundJob.jobId
+                        || (!parentCid.isEmpty && trimmedTarget == parentCid)
+                    if !isAllowedTarget {
+                        writeErr("Fork 隔离会话禁止向跨任务或第三方目标 (\(trimmedTarget)) 发送消息")
+                        return 1
+                    }
+                    effectiveCallerRole = "fork"
+                    effectiveCallerJobId = boundJob.jobId
+                } else if let envJobId, !envJobId.isEmpty,
+                          let flagJobId, !flagJobId.isEmpty,
+                          flagJobId.lowercased() != "parent",
+                          flagJobId != envJobId {
                     writeErr("传入的 --job-id (\(flagJobId)) 与当前绑定任务 (\(envJobId)) 冲突")
                     return 1
                 }
-                let effectiveCallerJobId = (envJobId?.isEmpty == false) ? envJobId : flagJobId
-                let outcome = try (customRunner ?? ForkFixRunner()).sendPeerMessage(
-                    targetId: targetId,
+
+                let outcome = try activeRunner.sendPeerMessage(
+                    targetId: trimmedTarget,
                     message: msg,
                     callerCid: env["ANTIGRAVITY_CONVERSATION_ID"],
-                    callerRole: flags.values["role"] ?? env["AGY_SESSION_MESH_ROLE"],
+                    callerRole: effectiveCallerRole,
                     callerJobId: effectiveCallerJobId,
                     kind: kind,
                     replyTo: flags.values["reply-to"],
@@ -126,150 +183,17 @@ extension SessionMeshCLI {
                 printJSON(outcome)
                 return 0
             }
-            let updated = try (customRunner ?? ForkFixRunner()).sendFollowUp(
+            if callerIsFork {
+                writeErr("Fork 隔离会话调用 send 必须指定 --target-id parent")
+                return 1
+            }
+            let updated = try activeRunner.sendFollowUp(
                 jobId: targetId,
                 message: msg,
                 runReview: !flags.booleans.contains("no-review"),
                 monitorOnly: monitorOnly
             )
             printJSON(updated)
-            return 0
-        } catch {
-            writeErr(error.localizedDescription)
-            return 1
-        }
-    }
-
-    static func runMerge(_ args: [String], runner customRunner: ForkFixRunner? = nil) -> Int32 {
-        let flags = parseFlags(args)
-        guard let jobId = flags.values["job-id"], !jobId.isEmpty else {
-            writeErr("缺少 --job-id")
-            return 1
-        }
-        do {
-            let result = try (customRunner ?? ForkFixRunner()).mergeJob(
-                jobId: jobId,
-                strategy: flags.values["strategy"] ?? "auto",
-                prTitle: flags.values["pr-title"],
-                prBody: flags.values["pr-body"],
-                baseBranch: flags.values["base-branch"],
-                keepWorktree: flags.booleans.contains("keep-worktree"),
-                force: flags.booleans.contains("force"),
-                archiveConversation: flags.booleans.contains("archive")
-            )
-            printJSON(result)
-            return 0
-        } catch {
-            writeErr(error.localizedDescription)
-            return 1
-        }
-    }
-
-    static func runArchive(
-        _ args: [String],
-        environment env: [String: String] = ProcessInfo.processInfo.environment,
-        runner customRunner: ForkFixRunner? = nil
-    ) -> Int32 {
-        if env["AGY_SESSION_MESH_ROLE"] == "fork" {
-            writeErr("Fork 隔离会话禁止调用 archive")
-            return 1
-        }
-        let flags = parseFlags(args)
-        let activeRunner = customRunner ?? ForkFixRunner()
-        do {
-            if flags.booleans.contains("all-completed") {
-                let batch = try activeRunner.archiveCompletedForkConversations(
-                    workspacePath: flags.values["workspace"],
-                    parentConversationId: flags.values["cid"]
-                )
-                printJSON(batch)
-                return 0
-            }
-            guard let jobId = flags.values["job-id"], !jobId.isEmpty else {
-                writeErr("缺少 --job-id（或使用 --all-completed）")
-                return 1
-            }
-            let archived = try activeRunner.archiveForkConversation(
-                jobId: jobId,
-                force: flags.booleans.contains("force")
-            )
-            printJSON(archived)
-            return 0
-        } catch {
-            writeErr(error.localizedDescription)
-            return 1
-        }
-    }
-
-    static func runCancel(_ args: [String], runner customRunner: ForkFixRunner? = nil) -> Int32 {
-        let flags = parseFlags(args)
-        guard let jobId = flags.values["job-id"], !jobId.isEmpty else {
-            writeErr("缺少 --job-id")
-            return 1
-        }
-        do {
-            let result = try (customRunner ?? ForkFixRunner()).cancelJob(
-                jobId: jobId,
-                archiveConversation: flags.booleans.contains("archive")
-            )
-            printJSON(result)
-            return 0
-        } catch {
-            writeErr(error.localizedDescription)
-            return 1
-        }
-    }
-
-    static func runStatus(_ args: [String], store customStore: ForkJobStore? = nil) -> Int32 {
-        let flags = parseFlags(args)
-        let store = customStore ?? ForkJobStore()
-        if let jobId = flags.values["job-id"], !jobId.isEmpty {
-            guard let job = store.get(jobId: jobId) else {
-                writeErr("未找到任务：\(jobId)")
-                return 1
-            }
-            printJSON(job)
-            return 0
-        }
-        if flags.values["cid"] != nil || flags.values["workspace"] != nil {
-            let job = store.latest(parentConversationId: flags.values["cid"], workspacePath: flags.values["workspace"])
-            if let job {
-                printJSON(job)
-            } else {
-                print("null")
-            }
-            return 0
-        }
-        printJSON(store.loadAll())
-        return 0
-    }
-
-    static func runNotifyParent(_ args: [String], runner customRunner: ForkFixRunner? = nil) -> Int32 {
-        let flags = parseFlags(args)
-        guard let jobId = flags.values["job-id"], !jobId.isEmpty else {
-            writeErr("缺少 --job-id")
-            return 1
-        }
-        do {
-            let outcome = try (customRunner ?? ForkFixRunner()).buildAndMarkParentReport(
-                jobId: jobId,
-                markReported: flags.booleans.contains("mark-reported"),
-                sendViaLS: flags.booleans.contains("send-ls")
-            )
-            struct ReportDTO: Encodable {
-                let jobId: String
-                let parentConversationId: String?
-                let sentViaLS: Bool
-                let markdown: String
-                let job: ForkJobRecord
-            }
-            printJSON(ReportDTO(
-                jobId: outcome.job.jobId,
-                parentConversationId: outcome.job.parentConversationId,
-                sentViaLS: outcome.sentViaLS,
-                markdown: outcome.markdown,
-                job: outcome.job
-            ))
             return 0
         } catch {
             writeErr(error.localizedDescription)

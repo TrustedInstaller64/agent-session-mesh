@@ -122,25 +122,34 @@ public enum SpawnTemplate {
     public static func buildRetryPrompt(
         round: Int,
         blockingItems: [ReviewFindingItem],
-        reviewSummary: String
+        reviewSummary: String,
+        clusterMode: ForkClusterMode = .single,
+        skipExternalReview: Bool? = nil
     ) -> String {
+        let usesBuiltIn = skipExternalReview ?? clusterMode.usesBuiltInVerifier
+        let gateName = usesBuiltIn
+            ? "内置强验收门禁（\(clusterMode.rawValue) · claude-verifier）"
+            : "自动二次复审（code-reviewer · 模式：\(clusterMode.displayBadge)）"
         let list = blockingItems.enumerated().map { idx, item in
             """
             \(idx + 1). [\(item.severity.uppercased())] \(item.id) · \(item.title) (\(item.file):\(item.line))
-               - 复审指出原因: \(item.why)
-               - 复审修复建议: \(item.fix)
+               - 验收指出原因: \(item.why)
+               - 修复建议: \(item.fix)
             """
         }.joined(separator: "\n")
+        let closingRule = usesBuiltIn
+            ? "请在当前隔离 Worktree 内继续按 `\(clusterMode.rawValue)` 集群规范彻底修复上述全部阻塞问题，重新运行内置 `claude-verifier` 对抗实测与编译单测，并在最终回执末尾明确写出 `VERDICT: PASS`。"
+            : "请在当前隔离 Worktree 内继续按 `\(clusterMode.displayBadge)` 模式彻底修复上述全部阻塞问题，重新运行编译与测试验证，并输出简洁的中文修复回执。"
 
         return """
-        # 第 \(round) 轮自动复审打回重修
-        自动二次复审（code-reviewer）仍检测到 \(blockingItems.count) 项阻塞问题（critical/major）：
+        # 第 \(round) 轮验收未通过打回重修（\(clusterMode.displayBadge)）
+        \(gateName)仍检测到 \(blockingItems.count) 项待修问题：
 
-        复审综述：\(reviewSummary)
+        验收综述：\(reviewSummary)
 
         \(list)
 
-        请在当前隔离 Worktree 内继续彻底修复上述全部阻塞问题，重新运行编译与测试验证，并输出简洁的中文修复回执。
+        \(closingRule)
         """
     }
 }

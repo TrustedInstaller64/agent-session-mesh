@@ -156,21 +156,34 @@ public final class ForkFixRunner {
 
             for round in 1...job.maxRounds {
                 if isCanceled(jobId) { return store.get(jobId: jobId) }
-                _ = try store.update(jobId: jobId) {
+                if let updated = try store.update(jobId: jobId, mutate: {
                     $0.state = .fixing
                     $0.currentRound = round
+                    if round > 1 {
+                        $0.fixSummary = ""
+                        $0.reportedToParentAt = nil
+                        $0.lastReportedSignature = nil
+                    }
+                }) {
+                    job = updated
                 }
                 store.appendProgress(jobId: jobId, message: "第 \(round)/\(job.maxRounds) 轮：Fork 分支执行（\(job.effectiveClusterMode.displayBadge)）…")
 
                 let prompt = (round == 1)
                     ? SpawnTemplate.buildForkFixPrompt(job: job, parentDigest: parentDigest)
-                    : SpawnTemplate.buildRetryPrompt(round: round, blockingItems: pendingBlocking, reviewSummary: lastReviewSummary)
+                    : SpawnTemplate.buildRetryPrompt(
+                        round: round,
+                        blockingItems: pendingBlocking,
+                        reviewSummary: lastReviewSummary,
+                        clusterMode: job.effectiveClusterMode,
+                        skipExternalReview: job.shouldSkipExternalReview
+                    )
 
                 let fixRes = runFixTurn(job: job, prompt: prompt)
                 if isCanceled(jobId) { return store.get(jobId: jobId) }
                 _ = try store.update(jobId: jobId) {
                     if let cid = fixRes.conversationId { $0.forkConversationId = cid }
-                    $0.fixSummary = Redaction.sanitizeMultiline(fixRes.responseText, maxLength: 1000)
+                    $0.fixSummary = Redaction.sanitizeMultilineTail(fixRes.responseText, maxLength: 1000)
                 }
                 if let refreshed = store.get(jobId: jobId) { job = refreshed }
                 guard fixRes.exitCode == 0 else {

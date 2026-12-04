@@ -126,6 +126,21 @@ extension ConversationAPI {
             rootCache[dir] = computed
             return computed
         }
+        let rawParent = (raw["parentConversationId"] as? String)
+            ?? (metadata?["parentConversationId"] as? String)
+            ?? (raw["forkParentConversationId"] as? String)
+            ?? (metadata?["forkParentConversationId"] as? String)
+        let rawRoot = (raw["rootConversationId"] as? String)
+            ?? (metadata?["rootConversationId"] as? String)
+        let normParent = rawParent?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normRoot = rawRoot?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveParent: String? = {
+            if let p = normParent, !p.isEmpty, p != id { return p }
+            if let r = normRoot, !r.isEmpty, r != id { return r }
+            return nil
+        }()
+        let tags = (raw["tags"] as? [String]) ?? (metadata?["tags"] as? [String]) ?? []
+        let isTaggedFork = tags.contains("fork-fix") || title.contains("[Fork mf-")
         return Session(
             id: id,
             title: title,
@@ -133,8 +148,8 @@ extension ConversationAPI {
             lastSeen: updateTime,
             projectRoot: projectRoot,
             workDir: workDir,
-            parentSessionId: raw["parentConversationId"] as? String,
-            isForkWorker: false
+            parentSessionId: effectiveParent,
+            isForkWorker: isTaggedFork
         )
     }
 
