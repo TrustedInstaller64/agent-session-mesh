@@ -25,6 +25,19 @@ extension ForkFixRunner {
         guard !job.worktreePath.isEmpty, FileManager.default.fileExists(atPath: job.worktreePath) else {
             throw WorktreeError.gitFailed("隔离 Worktree 已不存在，无法继续投递消息")
         }
+        let claimedWorkerPid = (job.workerPid == nil)
+        if claimedWorkerPid {
+            if let updated = try store.update(jobId: jobId, mutate: {
+                $0.workerPid = ProcessInfo.processInfo.processIdentifier
+            }) {
+                job = updated
+            }
+        }
+        defer {
+            if claimedWorkerPid {
+                _ = try? store.update(jobId: jobId) { $0.workerPid = nil }
+            }
+        }
 
         do {
             if monitorOnly,
@@ -47,6 +60,7 @@ extension ForkFixRunner {
                     $0.fixSummary = ""
                     $0.reportedToParentAt = nil
                     $0.lastReportedSignature = nil
+                    $0.lastAutoReplySignature = nil
                 }) {
                     job = updated
                 }
@@ -96,6 +110,7 @@ extension ForkFixRunner {
                 $0.fixSummary = ""
                 $0.reportedToParentAt = nil
                 $0.lastReportedSignature = nil
+                $0.lastAutoReplySignature = nil
             }) {
                 job = updated
             }
@@ -183,7 +198,6 @@ extension ForkFixRunner {
         let now = Date()
         if sentLS {
             reportMsg.deliveredViaLS = true
-            reportMsg.deliveredViaHookAt = now
         }
         let enqueued = ((try? pipeStore.enqueue(reportMsg)) != nil)
         guard sentLS || enqueued else { return job }
@@ -237,7 +251,6 @@ extension ForkFixRunner {
             }
             if sentLS {
                 reportMsg.deliveredViaLS = true
-                reportMsg.deliveredViaHookAt = Date()
             }
             _ = try? pipeStore.enqueue(reportMsg)
         }

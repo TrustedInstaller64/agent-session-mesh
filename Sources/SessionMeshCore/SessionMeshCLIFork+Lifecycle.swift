@@ -35,7 +35,9 @@ extension SessionMeshCLI {
             if checkDefaultWorktreesRoot {
                 roots.append(HookHandlers.canonicalPath(AppPaths.worktreesDirectory.path))
             }
-            roots.append(contentsOf: allJobs.filter { !$0.state.isTerminal }.compactMap {
+            roots.append(contentsOf: allJobs.filter {
+                !$0.state.isTerminal || (!$0.worktreePath.isEmpty && FileManager.default.fileExists(atPath: $0.worktreePath))
+            }.compactMap {
                 $0.worktreePath.isEmpty ? nil : HookHandlers.canonicalPath($0.worktreePath)
             })
             if roots.contains(where: { !$0.isEmpty && (resolvedCwd == $0 || resolvedCwd.hasPrefix($0 + "/")) }) {
@@ -55,6 +57,14 @@ extension SessionMeshCLI {
             return runner.store.get(jobId: envJobId)
         }
         let allJobs = runner.store.loadAll()
+        guard !allJobs.isEmpty else { return nil }
+        let nonTerminal = allJobs.filter { !$0.state.isTerminal }.sorted { $0.updatedAt > $1.updatedAt }
+        let terminal = allJobs.filter { $0.state.isTerminal }.sorted { lhs, rhs in
+            let lUnarch = (lhs.conversationArchived != true)
+            let rUnarch = (rhs.conversationArchived != true)
+            if lUnarch != rUnarch { return lUnarch && !rUnarch }
+            return lhs.updatedAt > rhs.updatedAt
+        }
         let cidCandidates = [
             env["ANTIGRAVITY_CONVERSATION_ID"],
             env["ANTIGRAVITY_PARENT_CONVERSATION_ID"],
@@ -62,21 +72,65 @@ extension SessionMeshCLI {
         ]
             .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
-        for cid in cidCandidates {
-            let matched = allJobs.filter {
-                $0.forkConversationId == cid || ($0.descendantConversationIds?.contains(cid) == true)
+
+        for pool in [nonTerminal, terminal] where !pool.isEmpty {
+            for cid in cidCandidates {
+                if let hit = pool.first(where: {
+                    $0.forkConversationId == cid || ($0.descendantConversationIds?.contains(cid) == true)
+                }) {
+                    return hit
+                }
             }
-            if matched.count == 1 { return matched[0] }
-            if matched.count > 1 { return nil }
         }
         if !cwd.isEmpty {
             let resolvedCwd = HookHandlers.canonicalPath(cwd)
-            let byWorktree = allJobs.filter { job in
-                guard !job.state.isTerminal, !job.worktreePath.isEmpty else { return false }
-                let wt = HookHandlers.canonicalPath(job.worktreePath)
-                return !wt.isEmpty && (resolvedCwd == wt || resolvedCwd.hasPrefix(wt + "/"))
+            for (pool, requireExists) in [(nonTerminal, false), (terminal, true)] where !pool.isEmpty {
+                let byWorktree = pool.filter { job in
+                    guard !job.worktreePath.isEmpty else { return false }
+                    if requireExists && !FileManager.default.fileExists(atPath: job.worktreePath) { return false }
+                    let wt = HookHandlers.canonicalPath(job.worktreePath)
+                    return !wt.isEmpty && (resolvedCwd == wt || resolvedCwd.hasPrefix(wt + "/"))
+                }
+                if let first = byWorktree.first { return first }
             }
-            if byWorktree.count == 1 { return byWorktree[0] }
+        }
+        if let selfCid = cidCandidates.first, let config = runner.endpointProvider() {
+            let ancestors = ConversationAPI.resolveAncestorChain(conversationId: selfCid, maxDepth: 3, config: config, timeout: 0.8)
+            for pool in [nonTerminal, terminal] where !pool.isEmpty {
+                for anc in ancestors {
+                    if let hit = pool.first(where: {
+                        $0.forkConversationId == anc || ($0.descendantConversationIds?.contains(anc) == true)
+                    }) {
+                        return hit
+                    }
+                }
+            }
+        }
+        let resolvedCwd = cwd.isEmpty ? "" : HookHandlers.canonicalPath(cwd)
+        let wtRoots = [HookHandlers.canonicalPath(runner.worktreesRoot.path), HookHandlers.canonicalPath(AppPaths.worktreesDirectory.path)]
+        let inUnmatchedWorktree = !resolvedCwd.isEmpty && wtRoots.contains(where: { !$0.isEmpty && (resolvedCwd == $0 || resolvedCwd.hasPrefix($0 + "/")) })
+        guard !inUnmatchedWorktree else { return nil }
+
+        func matchesWorkspace(_ job: ForkJobRecord) -> Bool {
+            guard !resolvedCwd.isEmpty else { return true }
+            let ws = HookHandlers.canonicalPath(job.workspacePath)
+            let root = HookHandlers.canonicalPath(job.projectRoot)
+            return HookHandlers.isSameOrSubpath(resolvedCwd, of: ws) || HookHandlers.isSameOrSubpath(resolvedCwd, of: root)
+        }
+
+        let nonTerminalBound = nonTerminal.filter {
+            ($0.parentConversationId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false) && matchesWorkspace($0)
+        }
+        if nonTerminalBound.count == 1 { return nonTerminalBound[0] }
+        if nonTerminalBound.isEmpty {
+            let unarchivedLive = terminal.filter {
+                $0.conversationArchived != true
+                    && ($0.parentConversationId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                    && !$0.worktreePath.isEmpty
+                    && FileManager.default.fileExists(atPath: $0.worktreePath)
+                    && matchesWorkspace($0)
+            }
+            if unarchivedLive.count == 1 { return unarchivedLive[0] }
         }
         return nil
     }

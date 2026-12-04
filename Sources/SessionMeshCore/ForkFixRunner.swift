@@ -122,6 +122,11 @@ public final class ForkFixRunner {
     public func executeJob(jobId: String) -> ForkJobRecord? {
         Shell.enableDatalessMaterialization()
         guard var job = store.get(jobId: jobId) else { return nil }
+        if job.workerPid == nil {
+            if let updated = try? store.update(jobId: jobId, mutate: { $0.workerPid = ProcessInfo.processInfo.processIdentifier }) {
+                job = updated
+            }
+        }
         defer {
             _ = try? store.update(jobId: jobId) {
                 $0.workerPid = nil
@@ -163,6 +168,7 @@ public final class ForkFixRunner {
                         $0.fixSummary = ""
                         $0.reportedToParentAt = nil
                         $0.lastReportedSignature = nil
+                        $0.lastAutoReplySignature = nil
                     }
                 }) {
                     job = updated
@@ -176,7 +182,7 @@ public final class ForkFixRunner {
                         blockingItems: pendingBlocking,
                         reviewSummary: lastReviewSummary,
                         clusterMode: job.effectiveClusterMode,
-                        skipExternalReview: job.shouldSkipExternalReview
+                        skipExternalReview: job.shouldSkipExternalReview, jobId: job.jobId
                     )
 
                 let fixRes = runFixTurn(job: job, prompt: prompt)

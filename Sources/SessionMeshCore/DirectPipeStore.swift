@@ -61,7 +61,9 @@ public struct DirectPipeMessage: Codable, Equatable {
 
 public struct DirectPipeStore {
     public static let maxMessagesPerMailbox = 100
-    public static let transcriptTailBytes: UInt64 = 64 * 1024
+    public static let transcriptTailBytes: UInt64 = 128 * 1024
+    public static let lsDeliveryFallbackDelay: TimeInterval = 3.0
+    public static let maxStopLSGraceWait: TimeInterval = 2.0
 
     public let directoryURL: URL
 
@@ -104,9 +106,6 @@ public struct DirectPipeStore {
             var list = readUnlocked(at: url)
             guard let idx = list.firstIndex(where: { $0.msgId == msgId }) else { return }
             list[idx].deliveredViaLS = true
-            if list[idx].deliveredViaHookAt == nil {
-                list[idx].deliveredViaHookAt = now
-            }
             try writeUnlocked(list, to: url)
         }
     }
@@ -122,6 +121,8 @@ public struct DirectPipeStore {
     public func consumePendingForHook(
         toCid: String,
         includeWhenIdle: Bool,
+        waitForLSWindowOnStop: Bool = false,
+        maxStopWaitSeconds: TimeInterval = Self.maxStopLSGraceWait,
         transcriptURL: URL? = nil,
         now: Date = Date()
     ) -> [DirectPipeMessage] {
@@ -129,19 +130,51 @@ public struct DirectPipeStore {
               FileManager.default.fileExists(atPath: url.path) else {
             return []
         }
-        let transcriptTail = transcriptURL.flatMap { Self.readTailUTF8(of: $0) } ?? ""
+        var transcriptTail = transcriptURL.flatMap { Self.readTailUTF8(of: $0) } ?? ""
+        if waitForLSWindowOnStop {
+            let snapshot = loadMailbox(for: toCid)
+            let pendingInWindow = snapshot.filter { msg in
+                guard msg.deliveredViaHookAt == nil, msg.deliveredViaLS else { return false }
+                if !includeWhenIdle && msg.delivery == .whenIdle { return false }
+                if !transcriptTail.isEmpty && transcriptTail.contains(msg.msgId) { return false }
+                return now.timeIntervalSince(msg.createdAt) < Self.lsDeliveryFallbackDelay
+            }
+            if !pendingInWindow.isEmpty, let transcriptURL {
+                let maxRemaining = pendingInWindow.map {
+                    Self.lsDeliveryFallbackDelay - max(0, now.timeIntervalSince($0.createdAt))
+                }.max() ?? 0
+                let waitBudget = min(max(0, maxRemaining), max(0, maxStopWaitSeconds))
+                if waitBudget > 0 {
+                    let deadline = Date().addingTimeInterval(waitBudget)
+                    while Date() < deadline {
+                        let slice = min(0.1, max(0.01, deadline.timeIntervalSinceNow))
+                        usleep(useconds_t(slice * 1_000_000))
+                        transcriptTail = Self.readTailUTF8(of: transcriptURL) ?? ""
+                        if !transcriptTail.isEmpty && pendingInWindow.allSatisfy({ transcriptTail.contains($0.msgId) }) {
+                            break
+                        }
+                    }
+                }
+            }
+        }
         return (try? FileLock.withExclusiveLock(at: url) {
             var list = readUnlocked(at: url)
+            if let transcriptURL {
+                transcriptTail = Self.readTailUTF8(of: transcriptURL) ?? transcriptTail
+            }
             var toInject: [DirectPipeMessage] = []
             var mutated = false
             for idx in list.indices {
-                guard !list[idx].deliveredViaLS, list[idx].deliveredViaHookAt == nil else { continue }
-                if !includeWhenIdle && list[idx].delivery == .whenIdle {
-                    continue
-                }
+                guard list[idx].deliveredViaHookAt == nil else { continue }
                 if !transcriptTail.isEmpty && transcriptTail.contains(list[idx].msgId) {
                     list[idx].deliveredViaHookAt = now
                     mutated = true
+                    continue
+                }
+                if !includeWhenIdle && list[idx].delivery == .whenIdle {
+                    continue
+                }
+                if list[idx].deliveredViaLS && !waitForLSWindowOnStop && now.timeIntervalSince(list[idx].createdAt) < Self.lsDeliveryFallbackDelay {
                     continue
                 }
                 list[idx].deliveredViaHookAt = now
@@ -200,54 +233,6 @@ public struct DirectPipeStore {
             let slice = min(max(0.02, pollInterval), max(0.02, remaining))
             usleep(useconds_t(slice * 1_000_000))
         }
-    }
-
-    public func recentMessages(
-        forJobId jobId: String,
-        involvedCids: [String],
-        limit: Int = 8
-    ) -> [DirectPipeMessage] {
-        var seen: Set<String> = []
-        var merged: [DirectPipeMessage] = []
-        for cid in Set(involvedCids) where !cid.isEmpty {
-            for msg in loadMailbox(for: cid) where msg.jobId == jobId && !seen.contains(msg.msgId) {
-                seen.insert(msg.msgId)
-                merged.append(msg)
-            }
-        }
-        merged.sort { $0.createdAt < $1.createdAt }
-        return Array(merged.suffix(max(1, limit)))
-    }
-
-    public static func formatHookInjection(_ messages: [DirectPipeMessage]) -> String {
-        messages.map { msg in
-            let replyTag = (msg.replyTo?.isEmpty == false) ? " replyTo=\(msg.replyTo!)" : ""
-            let header = "[⚡ MESH-DIRECT-PIPE msgId=\(msg.msgId) from=\(msg.fromRole):\(msg.jobId) kind=\(msg.kind.rawValue)\(replyTag)]"
-            let guidance: String
-            if msg.fromRole == "fork" && msg.kind == .question {
-                guidance = "[请按智能分级自治协议立即通过 mesh_send_peer(targetId: \"\(msg.jobId)\", kind: \"answer\", replyTo: \"\(msg.msgId)\", message: \"...\") 秒回或请示用户后答复]"
-            } else if msg.fromRole == "fork" && msg.kind == .sync && (msg.isTerminalReport == true || hasTerminalReportHeader(msg.content)) {
-                guidance = "[Fork 结案结果报告已送达，请立即按报告指引核验合入或处理阻塞]"
-            } else if msg.fromRole == "main" || msg.fromRole == "ui" {
-                guidance = "[来自主分支实时直达消息，请在当前隔离 Worktree 中立即按此调整或继续执行]"
-            } else {
-                guidance = "[来自 Session Mesh 实时直达管道消息]"
-            }
-            return "\(header)\n\(Redaction.sanitizeMultiline(msg.content, maxLength: 1800))\n\(guidance)"
-        }.joined(separator: "\n\n")
-    }
-
-    public static func hasTerminalReportHeader(_ content: String) -> Bool {
-        let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
-        let prefixes = [
-            "【🌿 Fork 分支",
-            "【⚠️ Fork 分支",
-            "【✅ Fork 分支",
-            "[🌿 Fork Execution",
-            "[⚠️ Fork Execution",
-            "[✅ Fork Execution"
-        ]
-        return prefixes.contains { trimmed.hasPrefix($0) }
     }
 
     private func readUnlocked(at url: URL) -> [DirectPipeMessage] {

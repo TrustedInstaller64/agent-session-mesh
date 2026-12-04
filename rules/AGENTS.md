@@ -27,6 +27,7 @@ Fork 向主分支发送 `question` / `sync` 时，应传入 `targetId: "parent",
 - **主分支收到 `[⚡ MESH-DIRECT-PIPE ... kind=question]` 自动唤醒时**：
   - **Tier 1（直接秒回）**：代码库既有架构、接口签名、命名约定、测试命令等可查证技术事实 -> 立即核实并调用 `mesh_send_peer(targetId: jobId, kind: "answer", replyTo: msgId, message: "...")` 秒回 Fork，不打扰用户；
   - **Tier 2（请示后转达）**：产品取舍、破坏性契约变更或越界需求 -> 调用 `ask_question` 请示用户后再用 `mesh_send_peer(targetId: jobId, kind: "answer", replyTo: msgId, ...)` 回复 Fork。
+- **Fork 完成必达主动回复（写死全流程）**：Fork 会话（含终态未归档被追加任务的分支）在每轮开发/核查与验证完毕、结束当前回合之前，**必须**调用 `mesh_send_peer(targetId: "parent", jobId: "<jobId>", kind: "sync", delivery: "direct", message: "<精炼结果摘要>")` 主动向主分支回传结果（若本轮未手调，`Stop` Hook 将全场景自动提取实质回复并穿透工作态/空闲态主分支保底送达）。
 
 ## 4. 主分支终审确认后直接合入 `main` 与对话归档
 Fork 无论验收通过、遇阻待处理（`needs_attention`）还是失败退出，都会经双擎实时管道（`SendAgentMessage` + `DirectPipeStore`）必达唤醒主分支（Fork 绝不越权自合入或归档）。主分支收到 PR 报告后自主核验：(1) 结论为 `APPROVE` / `VERDICT: PASS`；(2) `diff --stat` 与改动符合目标无越界；(3) 主工作区无阻塞冲突。

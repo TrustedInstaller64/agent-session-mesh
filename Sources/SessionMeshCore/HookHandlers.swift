@@ -102,6 +102,7 @@ public enum HookHandlers {
                 let pending = pipeStore.consumePendingForHook(
                     toCid: sessionId,
                     includeWhenIdle: true,
+                    waitForLSWindowOnStop: true,
                     transcriptURL: transcriptURL,
                     now: now
                 )
@@ -112,6 +113,16 @@ public enum HookHandlers {
                         "reason": "[⚡ MESH-DIRECT-PIPE] 收到对端未读实时消息，请处理或回复后再结束：\n\n\(body)"
                     ])
                 }
+                deliverForkTurnCompletionReplyIfNeeded(
+                    input: input,
+                    sessionId: sessionId,
+                    transcriptURL: transcriptURL,
+                    forkJobsURL: forkJobsURL,
+                    pipeStore: pipeStore,
+                    endpointConfig: endpointConfig,
+                    logURL: logURL,
+                    now: now
+                )
             }
             return "{}"
         }

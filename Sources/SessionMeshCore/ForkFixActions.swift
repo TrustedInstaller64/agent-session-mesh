@@ -53,6 +53,7 @@ extension ForkFixRunner {
                     $0.fixSummary = ""
                     $0.reportedToParentAt = nil
                     $0.lastReportedSignature = nil
+                    $0.lastAutoReplySignature = nil
                 }) {
                     job = updated
                 }
@@ -98,7 +99,8 @@ extension ForkFixRunner {
                     blockingItems: pendingBlocking,
                     reviewSummary: reviewOutcome.summary,
                     clusterMode: job.effectiveClusterMode,
-                    skipExternalReview: job.shouldSkipExternalReview
+                    skipExternalReview: job.shouldSkipExternalReview,
+                    jobId: job.jobId
                 )
                 let retryMsg = DirectPipeMessage(
                     jobId: job.jobId,
@@ -120,7 +122,6 @@ extension ForkFixRunner {
                     nextTranscriptOffset = preDeliverOffset ?? 0
                     var recorded = retryMsg
                     recorded.deliveredViaLS = true
-                    recorded.deliveredViaHookAt = Date()
                     _ = try? pipeStore.enqueue(recorded)
                     store.appendProgress(jobId: job.jobId, message: "第 \(round) 轮复审发现 \(pendingBlocking.count) 项待修问题，已通过实时管道发回 Fork 重修…")
                     continue

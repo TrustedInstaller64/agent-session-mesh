@@ -143,7 +143,7 @@ extension SessionMeshCLI {
                         return 1
                     }
                     guard let boundJob = resolveOwningForkJob(environment: env, cwd: cwd, runner: activeRunner) else {
-                        writeErr("无法唯一确定当前 Fork 会话归属的任务记录，拒绝执行 send")
+                        writeErr("无法唯一确定当前 Fork 会话归属的活跃或未归档任务记录（请在对应隔离 Worktree 内执行或检查任务状态），拒绝执行 send")
                         return 1
                     }
                     if let flagJobId, !flagJobId.isEmpty, flagJobId.lowercased() != "parent", flagJobId != boundJob.jobId {
