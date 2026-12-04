@@ -220,6 +220,8 @@ public struct DirectPipeStore {
             let guidance: String
             if msg.fromRole == "fork" && msg.kind == .question {
                 guidance = "[请按智能分级自治协议立即通过 mesh_send_peer(targetId: \"\(msg.jobId)\", kind: \"answer\", replyTo: \"\(msg.msgId)\", message: \"...\") 秒回或请示用户后答复]"
+            } else if msg.fromRole == "fork" && msg.kind == .sync && (msg.content.contains("Pull Request") || msg.content.contains("Fork 分支") || msg.content.contains("Fork Execution")) {
+                guidance = "[Fork 结案结果报告已送达，请立即按报告指引核验合入或处理阻塞]"
             } else if msg.fromRole == "main" || msg.fromRole == "ui" {
                 guidance = "[来自主分支实时直达消息，请在当前隔离 Worktree 中立即按此调整或继续执行]"
             } else {

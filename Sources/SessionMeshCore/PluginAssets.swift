@@ -45,7 +45,7 @@ public enum PluginAssets {
         ],
         "PreToolUse": [
           {
-            "matcher": ".*mesh_(fork_fix|merge_fork|archive_fork|send_peer).*|call_mcp_tool|invoke_subagent|write_file|edit_file|create_file|delete_file|replace_file_content|multi_replace_file_content|mcp_agy-fast_fast_apply_edits",
+            "matcher": ".*mesh_(fork_fix|merge_fork|archive_fork|send_peer).*|call_mcp_tool|invoke_subagent|schedule|write_file|edit_file|create_file|delete_file|replace_file_content|multi_replace_file_content|mcp_agy-fast_fast_apply_edits",
             "hooks": [
               {
                 "type": "command",
@@ -94,13 +94,15 @@ public enum PluginAssets {
     - `swarm-team`：跨模块强耦合、需公告板对齐接口与强验收（复用内置 `claude-verifier`，免重复复审）
     - `ultracode`：高风险核心重构、复杂并发/算法攻关（复用内置 `claude-verifier`，免重复复审）
 
-    ## 3. 双向实时管道智能分级自治
-    Fork 向主分支发送 `question` / `sync` 时，应传入 `targetId: "parent", jobId: "<jobId>"` 以精确定位所属任务并防止跨任务串线。主分支收到 `[⚡ MESH-DIRECT-PIPE ... kind=question]` 自动唤醒时：
-    - **Tier 1（直接秒回）**：代码库既有架构、接口签名、命名约定、测试命令等可查证技术事实 -> 立即核实并调用 `mesh_send_peer(targetId: jobId, kind: "answer", replyTo: msgId, message: "...")` 秒回 Fork，不打扰用户；
-    - **Tier 2（请示后转达）**：产品取舍、破坏性契约变更或越界需求 -> 调用 `ask_question` 请示用户后再用 `mesh_send_peer(targetId: jobId, kind: "answer", replyTo: msgId, ...)` 回复 Fork。
+    ## 3. 双向实时管道智能分级自治与反轮询纪律
+    Fork 向主分支发送 `question` / `sync` 时，应传入 `targetId: "parent", jobId: "<jobId>"` 以精确定位所属任务并防止跨任务串线。
+    - **严禁 Timer 轮询**：顶层主分支派发 `mesh_fork_fix`（默认 `wait: false`，建议一并传自身 `parentConversationId`）后，**必须立即结束当前回合等待自动唤醒**，严禁调用 `schedule` 设置定时器反复读取 `mesh_read_peer` / `mesh_list_peers`（`PreToolUse` Guard 会直接拦截轮询定时器）。若在 `run_workflow` 工作流脚本内需要同步等待 Fork 结案再进入下一阶段，应直接传 `wait: true`。
+    - **主分支收到 `[⚡ MESH-DIRECT-PIPE ... kind=question]` 自动唤醒时**：
+      - **Tier 1（直接秒回）**：代码库既有架构、接口签名、命名约定、测试命令等可查证技术事实 -> 立即核实并调用 `mesh_send_peer(targetId: jobId, kind: "answer", replyTo: msgId, message: "...")` 秒回 Fork，不打扰用户；
+      - **Tier 2（请示后转达）**：产品取舍、破坏性契约变更或越界需求 -> 调用 `ask_question` 请示用户后再用 `mesh_send_peer(targetId: jobId, kind: "answer", replyTo: msgId, ...)` 回复 Fork。
 
     ## 4. 主分支终审确认后直接合入 `main` 与对话归档
-    Fork 验收通过并自动准备 PR 后会经内部管道唤醒主分支（Fork 绝不越权自合入或归档）。主分支自主核验：(1) 结论为 `APPROVE` / `VERDICT: PASS`；(2) `diff --stat` 与改动符合目标无越界；(3) 主工作区无阻塞冲突。
+    Fork 无论验收通过、遇阻待处理（`needs_attention`）还是失败退出，都会经双擎实时管道（`SendAgentMessage` + `DirectPipeStore`）必达唤醒主分支（Fork 绝不越权自合入或归档）。主分支收到 PR 报告后自主核验：(1) 结论为 `APPROVE` / `VERDICT: PASS`；(2) `diff --stat` 与改动符合目标无越界；(3) 主工作区无阻塞冲突。
     - **核验无误**：无需等待人工二次确认，直接调用 `mesh_merge_fork(jobId: "<jobId>", strategy: "merge")`（如需在合入后自动收起左侧已完成分支对话，可一并传 `archiveConversation: true`，或事后调用 `mesh_archive_fork` 单条/按项目批量归档）合入 `main`、回收临时 Worktree，并向用户汇报闭环摘要；
     - **发现漏改或偏差**：直接调用 `mesh_send_peer(targetId: jobId, kind: "directive", message: "...")` 实时打回 Fork 返工；遇产品级冲突再请示用户。
     """ + "\n"
@@ -114,7 +116,7 @@ public enum PluginAssets {
     # Antigravity Session Mesh v2.0
 
     ## 核心能力
-    1. **自主 Fork 派发**：通过 `mesh_fork_fix` 传入 `workspacePath`、`goal`、`taskKind`（`review_fix`/`general_fix`/`feature`/`refactor`）、`clusterMode`（`single`/`team`/`swarm`/`swarm-team`/`ultracode`）与 `acceptanceCriteria` 或 `findings`，自动创建无损脏树快照与隔离 Worktree。
+    1. **自主 Fork 派发与反轮询**：通过 `mesh_fork_fix` 传入 `workspacePath`、`parentConversationId`（省略时自动从活跃名册推断）、`goal`、`taskKind`（`review_fix`/`general_fix`/`feature`/`refactor`）、`clusterMode`（`single`/`team`/`swarm`/`swarm-team`/`ultracode`）与 `acceptanceCriteria` 或 `findings`，自动创建无损脏树快照与隔离 Worktree。顶层主会话异步派发（`wait: false`）后直接结束回合等待双擎管道自动唤醒，严禁调用 `schedule` 设 timer 轮询；在 `run_workflow` 脚本内需同步拿结果时改传 `wait: true`。
     2. **穿透运行态的双向实时直达管道**：`mesh_send_peer` 支持运行中步间即时送达（`delivery: "direct"`）与空闲毫秒级唤醒；主分支可随时向运行中的 Fork 发送 `directive`/`answer`/`sync`，Fork 可向主分支（`targetId: "parent", jobId: "<jobId>"`；CLI 为 `agy-session-mesh send --target-id parent --job-id <jobId>`）发送 `question` 并传 `waitReplySeconds` 同步拿回主分支答复。
     3. **按集群智能去重验收**：`ultracode` 与 `swarm-team` 自动复用内置 `claude-verifier` 的 `VERDICT: PASS` 结论；`single`/`team`/`swarm` 自动执行外部独立 `code-reviewer` 复审。
     4. **自动提 PR、主分支终审合入与分支对话归档**：验收通过后 Fork 自动准备远端 PR 或本地 `fix/pr-<jobId>` 分支并经实时管道唤醒主分支；主分支核验无误后直接调用 `mesh_merge_fork(jobId, strategy: "merge", archiveConversation: true/false)` 合入 `main` 并回收临时 Worktree，亦可通过 `mesh_archive_fork`（或 CLI `agy-session-mesh archive [--job-id <id> | --all-completed]` / `merge --archive` / `cancel --archive`）随时归档已完成任务的 Fork 分支对话。

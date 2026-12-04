@@ -45,10 +45,11 @@ extension ForkFixRunner {
             )
             if isCanceled(jobId) || outcome == .canceled { return store.get(jobId: jobId) ?? job }
             if outcome == .cancelling {
-                return try store.update(jobId: jobId) {
+                let updated = try store.update(jobId: jobId) {
                     $0.state = .needsAttention
                     $0.progress.append("桌面端显式 Fork 会话追加轮次已被手动中止，已跳过自动复审并保留隔离 Worktree 待确认")
                 } ?? job
+                return notifyParentIfPossible(jobId: updated.jobId, force: true) ?? updated
             }
             if outcome == .timedOut {
                 return failJob(jobId: jobId, reason: "等待桌面端显式 Fork 会话追加回复超时（>1800s）") ?? job
@@ -59,14 +60,16 @@ extension ForkFixRunner {
                 let review = try runVerificationGate(job: &job, round: nextRound)
                 if isCanceled(jobId) { return store.get(jobId: jobId) ?? job }
                 if review.isApproved { return try finalizeApprovedJob(jobId: jobId) ?? job }
-                return try store.update(jobId: jobId) { $0.state = .needsAttention } ?? job
+                let attn = try store.update(jobId: jobId) { $0.state = .needsAttention } ?? job
+                return notifyParentIfPossible(jobId: attn.jobId, force: true) ?? attn
             }
             let commit = try WorktreeManager.commitChangesIfNeeded(in: job.worktreePath, baselineCommit: job.baselineCommit, jobId: job.jobId)
-            return try store.update(jobId: jobId) {
+            let ready = try store.update(jobId: jobId) {
                 $0.diffStat = commit.diffStat
                 $0.changedFiles = commit.changedFiles
                 $0.state = .readyToMerge
             } ?? job
+            return notifyParentIfPossible(jobId: ready.jobId, force: true) ?? ready
         }
 
         _ = try store.update(jobId: jobId) { $0.state = .fixing; $0.error = nil }
@@ -87,14 +90,15 @@ extension ForkFixRunner {
             if isCanceled(jobId) { return store.get(jobId: jobId) ?? job }
             if review.isApproved { return try finalizeApprovedJob(jobId: jobId) ?? job }
             let attn = try store.update(jobId: jobId) { $0.state = .needsAttention } ?? job
-            return notifyParentIfPossible(jobId: attn.jobId) ?? attn
+            return notifyParentIfPossible(jobId: attn.jobId, force: true) ?? attn
         }
         let commit = try WorktreeManager.commitChangesIfNeeded(in: job.worktreePath, baselineCommit: job.baselineCommit, jobId: job.jobId)
-        return try store.update(jobId: jobId) {
+        let ready = try store.update(jobId: jobId) {
             $0.diffStat = commit.diffStat
             $0.changedFiles = commit.changedFiles
             $0.state = .readyToMerge
         } ?? job
+        return notifyParentIfPossible(jobId: ready.jobId, force: true) ?? ready
     }
 
     @discardableResult
@@ -105,24 +109,50 @@ extension ForkFixRunner {
             return store.get(jobId: jobId)
         }
         if !force && job.reportedToParentAt != nil { return job }
-        guard let lsConfig = endpointProvider() else { return job }
         let recent = pipeStore.recentMessages(
             forJobId: job.jobId,
             involvedCids: [parentCid, job.forkConversationId ?? ""],
             limit: 6
         )
         let markdown = SpawnTemplate.buildParentReportMarkdown(job: job, pipeMessages: recent)
-        let ok = ConversationAPI.sendAgentMessageToParent(
-            parentConversationId: parentCid,
-            senderId: job.forkConversationId ?? job.jobId,
-            displayTitle: "🌿 Fork 执行与 PR 结果报告 (\(job.jobId))",
-            content: markdown,
-            config: lsConfig
+        let fromCid = (job.forkConversationId?.isEmpty == false) ? job.forkConversationId! : job.jobId
+        let isWarn = (job.state == .needsAttention || job.state == .failed)
+        let title = isWarn ? "⚠️ Fork 阻塞/待处理报告 (\(job.jobId))" : "🌿 Fork 执行与 PR 结果报告 (\(job.jobId))"
+
+        // 引擎 B：先持久化写入主会话直达管道信箱（即使 LS 瞬时不可达，主会话下一步 PreInvocation/Stop Hook 亦 100% 补投）
+        var reportMsg = DirectPipeMessage(
+            jobId: job.jobId,
+            fromCid: fromCid,
+            toCid: parentCid,
+            fromRole: "fork",
+            kind: .sync,
+            delivery: .direct,
+            content: markdown
         )
-        guard ok else { return job }
+        let savedMsg = try? pipeStore.enqueue(reportMsg)
+        let enqueued = (savedMsg != nil)
+        if let savedMsg { reportMsg = savedMsg }
+
+        // 引擎 A：优先通过 Language Server SendAgentMessage 即时唤醒，失败自动回退 SendUserCascadeMessage
+        var sentLS = false
+        if let lsConfig = endpointProvider() {
+            sentLS = ConversationAPI.deliverDirectPipeMessage(
+                reportMsg,
+                displayTitle: title,
+                config: lsConfig,
+                timeout: 3.0
+            )
+            if sentLS {
+                pipeStore.markDeliveredViaLS(toCid: parentCid, msgId: reportMsg.msgId)
+            }
+        }
+        guard sentLS || enqueued else { return job }
+        let note = sentLS
+            ? "✓ 已通过实时管道与语言服务器向主会话提交结果报告"
+            : "✓ 已将结果报告写入主会话实时管道账本（待主会话下一步自动注入）"
         return try? store.update(jobId: jobId) {
             $0.reportedToParentAt = Date()
-            $0.progress.append("✓ 已通过内部消息管道向主会话提交 PR 与结果报告")
+            $0.progress.append(note)
         }
     }
 
@@ -143,15 +173,29 @@ extension ForkFixRunner {
         var sentLS = false
         if sendViaLS,
            let parentCid = job.parentConversationId?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !parentCid.isEmpty,
-           let lsConfig = endpointProvider() {
-            sentLS = ConversationAPI.sendAgentMessageToParent(
-                parentConversationId: parentCid,
-                senderId: job.forkConversationId ?? job.jobId,
-                displayTitle: "🌿 Fork 执行与 PR 结果报告 (\(job.jobId))",
-                content: markdown,
-                config: lsConfig
+           !parentCid.isEmpty {
+            let fromCid = (job.forkConversationId?.isEmpty == false) ? job.forkConversationId! : job.jobId
+            let reportMsg = DirectPipeMessage(
+                jobId: job.jobId,
+                fromCid: fromCid,
+                toCid: parentCid,
+                fromRole: "fork",
+                kind: .sync,
+                delivery: .direct,
+                content: markdown
             )
+            _ = try? pipeStore.enqueue(reportMsg)
+            if let lsConfig = endpointProvider() {
+                sentLS = ConversationAPI.deliverDirectPipeMessage(
+                    reportMsg,
+                    displayTitle: "🌿 Fork 执行与 PR 结果报告 (\(job.jobId))",
+                    config: lsConfig,
+                    timeout: 3.0
+                )
+                if sentLS {
+                    pipeStore.markDeliveredViaLS(toCid: parentCid, msgId: reportMsg.msgId)
+                }
+            }
         }
         if markReported || sentLS {
             if let updated = try store.update(jobId: jobId, mutate: {

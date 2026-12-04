@@ -7,7 +7,9 @@ extension ForkFixRunner {
         sawPlannerText: inout Bool,
         pendingSubagents: inout [String: Date],
         pendingTasks: inout [String: Date],
-        pendingWorkflows: inout [String: Date]
+        pendingWorkflows: inout [String: Date],
+        phaseHandoffUntil: inout Date?,
+        phaseHandoffGrace: TimeInterval = 15.0
     ) {
         guard let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any] else { return }
         let type = (obj["type"] as? String) ?? ""
@@ -53,12 +55,18 @@ extension ForkFixRunner {
         guard type == "PLANNER_RESPONSE" || type == "AGENT_RESPONSE" else { return }
 
         let rawToolCalls = (obj["tool_calls"] as? [[String: Any]]) ?? (obj["toolCalls"] as? [[String: Any]]) ?? []
+        var sawPhaseHandoffTool = false
         for call in rawToolCalls {
             let fnObj = call["function"] as? [String: Any]
             let toolName = (call["name"] as? String) ?? (call["tool_name"] as? String) ?? (call["toolName"] as? String) ?? (fnObj?["name"] as? String) ?? ""
             guard !toolName.isEmpty else { continue }
             let params = extractToolCallParams(from: call) ?? extractToolCallParams(from: fnObj)
-            if toolName == "run_workflow" {
+            if toolName == "exit_plan_mode" || toolName == "enter_plan_mode" {
+                sawPhaseHandoffTool = true
+                phaseHandoffUntil = Date().addingTimeInterval(max(1.0, phaseHandoffGrace))
+                sawPlannerText = false
+                store.appendProgress(jobId: jobId, message: "阶段切换（\(toolName)），等待下一执行轮启动…")
+            } else if toolName == "run_workflow" {
                 pendingWorkflows["wf-\(Date().timeIntervalSince1970)"] = Date()
                 store.appendProgress(jobId: jobId, message: "启动后台工作流（run_workflow）…")
             } else if toolName == "run_command",
@@ -73,7 +81,9 @@ extension ForkFixRunner {
         if let content = obj["content"] as? String {
             let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty {
-                sawPlannerText = true
+                if !sawPhaseHandoffTool {
+                    sawPlannerText = true
+                }
                 _ = try? store.update(jobId: jobId) {
                     if Self.isTransientInterimMessage(trimmed) && !$0.fixSummary.isEmpty { return }
                     $0.fixSummary = Redaction.sanitizeMultiline(trimmed, maxLength: 1000)

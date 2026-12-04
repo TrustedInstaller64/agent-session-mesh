@@ -37,6 +37,13 @@ extension HookHandlers {
             rootConversationId: input.rootConversationId
         )
 
+        // 0. 拦截主分支对活跃 Fork 设置一次性 schedule 定时器反复轮询（Fork 将通过双擎实时管道自动唤醒主分支）
+        if !inFork, targetName == "schedule", !tc.isCronSchedule {
+            if let denyReason = checkMainForkPollingSchedule(input: input, toolCall: tc, forkJobsURL: forkJobsURL) {
+                return encodeJSON(["decision": "deny", "reason": denyReason])
+            }
+        }
+
         // 1. 严禁 Fork 会话及其子工兵调用递归派生、越权合入或越权归档
         for forbidden in ["mesh_fork_fix", "mesh_merge_fork", "mesh_archive_fork"] where targetName.contains(forbidden) {
             guard inFork else { return allowResponse }
@@ -176,6 +183,39 @@ extension HookHandlers {
             }
         }
         return nil
+    }
+
+    private static func checkMainForkPollingSchedule(
+        input: HookInput,
+        toolCall: HookToolCall,
+        forkJobsURL: URL
+    ) -> String? {
+        guard let rawPrompt = toolCall.schedulePrompt?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawPrompt.isEmpty else {
+            return nil
+        }
+        let lowerPrompt = rawPrompt.lowercased()
+        let activeJobs = ForkJobStore(fileURL: forkJobsURL).loadAll().filter { $0.state.isActive }
+        guard !activeJobs.isEmpty else { return nil }
+
+        let cid = input.conversationId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let targetRoot = input.effectiveWorkspace.map { canonicalPath(ProjectIdentity.projectRoot(for: $0)) }
+        let relevant = activeJobs.filter { job in
+            if !cid.isEmpty && job.parentConversationId == cid { return true }
+            if let targetRoot, canonicalPath(job.projectRoot) == targetRoot { return true }
+            return false
+        }
+        guard !relevant.isEmpty else { return nil }
+
+        let mentionsJobId = relevant.contains { lowerPrompt.contains($0.jobId.lowercased()) }
+        let mentionsForkPolling = lowerPrompt.contains("mf-")
+            || lowerPrompt.contains("fork")
+            || lowerPrompt.contains("mesh_read_peer")
+            || lowerPrompt.contains("mesh_list_peers")
+        guard mentionsJobId || mentionsForkPolling else { return nil }
+
+        let ids = relevant.map(\.jobId).joined(separator: ", ")
+        return "[agy-session-mesh] 已拦截轮询定时器：活跃 Fork 任务（\(ids)）正在后台执行，遇到问题或完成验收后将通过内部实时管道自动唤醒本会话，无需设置 schedule 定时器反复读取。请直接向用户说明已派发 Fork 并立即结束当前回合等待自动唤醒（若在 run_workflow 脚本内需同步等待结果，请直接使用 mesh_fork_fix(wait: true)）。"
     }
 
     private static func isAllowedForkPeerSend(toolCall: HookToolCall, owningJob: ForkJobRecord?) -> Bool {

@@ -53,13 +53,13 @@ public enum MCPToolSchemas {
         ],
         [
             "name": "mesh_fork_fix",
-            "description": "创建无损脏树快照与隔离 Git Worktree，派生显式 Fork 会话执行审查修复或通用开发/重构（支持 single/team/swarm/swarm-team/ultracode 四模集群与验收去重），验收通过后自动准备 PR 并通过实时管道唤醒主分支终审合入。",
+            "description": "创建无损脏树快照与隔离 Git Worktree，派生显式 Fork 会话执行审查修复或通用开发/重构（支持 single/team/swarm/swarm-team/ultracode 四模集群与验收去重），验收/异常结案后均通过双擎实时管道自动唤醒主分支。顶层主会话默认 wait:false 派发后请直接结束回合等待唤醒（严禁设 schedule timer 轮询）；若在 run_workflow 脚本内需同步拿结果请传 wait:true。",
             "inputSchema": [
                 "type": "object",
                 "required": ["workspacePath"],
                 "properties": [
                     "workspacePath": ["type": "string", "description": "目标 Git 仓库工作区路径"],
-                    "parentConversationId": ["type": "string", "description": "主会话 ID（可选，自动继承父会话上下文摘要）"],
+                    "parentConversationId": ["type": "string", "description": "主会话 Conversation ID（强烈建议传入自身会话 ID 以确保完成时精确唤醒主会话；省略时将自动从活跃名册推断）"],
                     "title": ["type": "string", "description": "任务标题"],
                     "goal": ["type": "string", "description": "任务目标描述"],
                     "note": ["type": "string", "description": "补充要求或约束"],
@@ -75,7 +75,7 @@ public enum MCPToolSchemas {
                     "maxRounds": ["type": "integer", "description": "修复与验收最大轮数（1~3，默认 2）"],
                     "autoMerge": ["type": "boolean", "description": "Fork 完成后是否自动合入主分支（默认 false，推荐交由主分支审阅后调用 mesh_merge_fork）"],
                     "autoCreatePR": ["type": "boolean", "description": "验收通过后是否自动创建远端 PR 或本地 PR 分支并唤醒主分支（默认 true）"],
-                    "wait": ["type": "boolean", "description": "是否同步等待执行完毕（默认 false，后台执行并立即返回 jobId）"]
+                    "wait": ["type": "boolean", "description": "是否同步阻塞等待执行完毕（默认 false：顶层主会话派发后请直接结束回合等待自动唤醒，严禁设 timer 轮询；在 run_workflow 脚本内需同步结果时请传 true）"]
                 ]
             ]
         ],

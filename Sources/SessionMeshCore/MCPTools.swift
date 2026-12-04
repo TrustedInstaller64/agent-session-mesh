@@ -105,7 +105,7 @@ public enum MCPTools {
             \(pipeLines)
             PR 链接：\(job.prUrl ?? "-")
             PR 分支：\(job.prBranch ?? job.branchName)
-            错误：\(job.error ?? "-")
+            错误：\(job.error ?? "-")\(job.state.isActive ? "\n[防轮询提示] 该 Fork 正在后台自动运行，结案或提问时将通过实时管道自动唤醒主会话；请立即结束当前回合等待唤醒，切勿调用 schedule 设置定时器反复读取。" : "")
             """
             return ExecutionOutcome(text: Redaction.truncate(text, to: maxChars), isError: false)
         }
@@ -140,9 +140,16 @@ public enum MCPTools {
         }
         let taskKind = (args["taskKind"] as? String).flatMap { ForkTaskKind(rawValue: $0.trimmingCharacters(in: .whitespacesAndNewlines)) }
         let clusterMode = (args["clusterMode"] as? String).flatMap { ForkClusterMode(rawValue: $0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        let explicitParent = (args["parentConversationId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let envParent = server.environment["ANTIGRAVITY_CONVERSATION_ID"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedParent: String? = {
+            if let explicitParent, !explicitParent.isEmpty { return explicitParent }
+            if let envParent, !envParent.isEmpty { return envParent }
+            return inferCallingMainConversationId(workspacePath: ws, server: server)
+        }()
         let req = ForkFixRequest(
             workspacePath: ws,
-            parentConversationId: (args["parentConversationId"] as? String) ?? server.environment["ANTIGRAVITY_CONVERSATION_ID"],
+            parentConversationId: resolvedParent,
             title: args["title"] as? String,
             goal: args["goal"] as? String,
             note: args["note"] as? String,
@@ -165,13 +172,52 @@ public enum MCPTools {
             if shouldWait {
                 let created = try server.runner.createJob(from: req)
                 job = server.runner.executeJob(jobId: created.jobId) ?? created
+                return encodeEncodable(job)
             } else {
                 job = try server.runner.spawnBackgroundJob(from: req, binaryPath: server.binaryPath)
+                let notice = "已异步派发隔离 Fork 任务（\(job.jobId)）。严禁调用 schedule 设置定时器或循环调用 mesh_read_peer / mesh_list_peers 轮询进度！Fork 遇到问题或完成验收准备 PR 后将通过实时管道（SendAgentMessage + DirectPipe）自动唤醒主会话；请直接简短告知用户并立即结束当前回合等待自动唤醒（若当前处于 run_workflow 脚本内需同步拿结果，请改传 wait: true）。"
+                return encodeForkJobWithNotice(job, notice: notice)
             }
-            return encodeEncodable(job)
         } catch {
             return ExecutionOutcome(text: error.localizedDescription, isError: true)
         }
+    }
+
+    static func inferCallingMainConversationId(workspacePath: String, server: MCPServer, now: Date = Date()) -> String? {
+        let targetRoot = URL(fileURLWithPath: ProjectIdentity.projectRoot(for: workspacePath)).resolvingSymlinksInPath().path
+        if let data = try? Data(contentsOf: server.rosterURL),
+           let map = try? MeshJSON.makeDecoder().decode([String: HookSessionRecord].self, from: data) {
+            let candidates = map.values.filter { rec in
+                guard !rec.isForkWorker, !rec.sessionId.isEmpty else { return false }
+                let recRoot = URL(fileURLWithPath: rec.projectRoot).resolvingSymlinksInPath().path
+                return recRoot == targetRoot && now.timeIntervalSince(rec.lastSeen) <= 180
+            }
+            if let running = candidates.filter({ $0.state == .running }).sorted(by: { $0.lastSeen > $1.lastSeen }).first {
+                return running.sessionId
+            }
+            if let recent = candidates.sorted(by: { $0.lastSeen > $1.lastSeen }).first {
+                return recent.sessionId
+            }
+        }
+        let apiSessions = ConversationAPI.listConversations(now: now).filter { sess in
+            guard !sess.isForkWorker, sess.parentSessionId == nil, !sess.id.isEmpty else { return false }
+            guard let root = sess.projectRoot else { return false }
+            let resolved = URL(fileURLWithPath: root).resolvingSymlinksInPath().path
+            return resolved == targetRoot && now.timeIntervalSince(sess.lastSeen) <= 120
+        }
+        if let running = apiSessions.filter({ $0.state == .running }).sorted(by: { $0.lastSeen > $1.lastSeen }).first {
+            return running.id
+        }
+        return apiSessions.sorted(by: { $0.lastSeen > $1.lastSeen }).first?.id
+    }
+
+    private static func encodeForkJobWithNotice(_ job: ForkJobRecord, notice: String) -> ExecutionOutcome {
+        guard let encoded = try? MeshJSON.makeEncoder(pretty: false).encode(job),
+              var dict = try? JSONSerialization.jsonObject(with: encoded) as? [String: Any] else {
+            return encodeEncodable(job)
+        }
+        dict["orchestrationNotice"] = notice
+        return jsonOutcome(dict)
     }
 
     private static func handleSendPeer(_ args: [String: Any], server: MCPServer) -> ExecutionOutcome {

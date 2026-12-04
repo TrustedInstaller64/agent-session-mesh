@@ -192,10 +192,14 @@ public final class ForkFixRunner {
             }
 
             if isCanceled(jobId) { return store.get(jobId: jobId) }
-            return try store.update(jobId: jobId) {
+            let updated = try store.update(jobId: jobId) {
                 $0.state = .needsAttention
                 $0.progress.append("已达最大重试轮次（\($0.maxRounds) 轮），保留隔离 Worktree 待确认")
             }
+            if let finalJob = updated {
+                return notifyParentIfPossible(jobId: finalJob.jobId, force: true) ?? finalJob
+            }
+            return updated
         } catch {
             if isCanceled(jobId) { return store.get(jobId: jobId) }
             return failJob(jobId: jobId, reason: error.localizedDescription)
@@ -232,7 +236,7 @@ public final class ForkFixRunner {
         }
         if let current = ready, current.autoMerge {
             let merged = try mergeJob(jobId: jobId, strategy: "auto")
-            return notifyParentIfPossible(jobId: merged.jobId) ?? merged
+            return notifyParentIfPossible(jobId: merged.jobId, force: true) ?? merged
         }
         if let current = ready, current.shouldAutoCreatePR {
             if let prOutcome = try? WorktreeManager.preparePullRequestOnApproval(
@@ -250,7 +254,7 @@ public final class ForkFixRunner {
             }
         }
         if let finalized = ready {
-            return notifyParentIfPossible(jobId: finalized.jobId) ?? finalized
+            return notifyParentIfPossible(jobId: finalized.jobId, force: true) ?? finalized
         }
         return ready
     }
@@ -258,10 +262,14 @@ public final class ForkFixRunner {
     func failJob(jobId: String, reason: String) -> ForkJobRecord? {
         if isCanceled(jobId) { return store.get(jobId: jobId) }
         let clean = Redaction.sanitizeMultiline(reason, maxLength: 400)
-        return try? store.update(jobId: jobId) {
+        let failed = try? store.update(jobId: jobId) {
             $0.state = .failed
             $0.error = clean
             $0.progress.append("✗ 失败：\(Redaction.truncate(clean, to: 120))")
         }
+        if let failedJob = failed {
+            return notifyParentIfPossible(jobId: failedJob.jobId, force: true) ?? failedJob
+        }
+        return failed
     }
 }

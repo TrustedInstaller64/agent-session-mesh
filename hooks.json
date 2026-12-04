@@ -23,7 +23,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": ".*mesh_(fork_fix|merge_fork|archive_fork|send_peer).*|call_mcp_tool|invoke_subagent|write_file|edit_file|create_file|delete_file|replace_file_content|multi_replace_file_content|mcp_agy-fast_fast_apply_edits",
+        "matcher": ".*mesh_(fork_fix|merge_fork|archive_fork|send_peer).*|call_mcp_tool|invoke_subagent|schedule|write_file|edit_file|create_file|delete_file|replace_file_content|multi_replace_file_content|mcp_agy-fast_fast_apply_edits",
         "hooks": [
           {
             "type": "command",

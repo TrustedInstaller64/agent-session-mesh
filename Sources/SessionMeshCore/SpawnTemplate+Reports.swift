@@ -115,27 +115,45 @@ extension SpawnTemplate {
                 : "\n- **中途实时管道协作摘要**：\n\(items)"
         }
 
+        let isAttentionOrFailed = (job.state == .needsAttention || job.state == .failed)
+        let errLine: String = {
+            guard let err = job.error?.trimmingCharacters(in: .whitespacesAndNewlines), !err.isEmpty else { return "" }
+            return isEn ? "\n- **Error / Blocker**: \(err)" : "\n- **阻塞/错误信息**：\(err)"
+        }()
+
         if isEn {
+            let header = isAttentionOrFailed
+                ? "[⚠️ Fork Execution Attention / Failure Report]"
+                : "[🌿 Fork Execution & Pull Request Report]"
+            let actionNote = isAttentionOrFailed
+                ? "[Main Branch Action Required] This Fork stopped in `\(job.state.rawValue)` and was NOT merged. Inspect details via `mesh_read_peer(targetId: \"\(job.jobId)\")`, send a follow-up directive via `mesh_send_peer(targetId: \"\(job.jobId)\", kind: \"directive\", message: \"...\")` to continue fixing, or escalate to the user."
+                : "[Main Branch Merge Gate] Please verify the verdict, diff scope, and conflict status above; once confirmed, call `mesh_merge_fork(jobId: \"\(job.jobId)\", strategy: \"merge\")` directly to merge into `\(baseBranch)` and reclaim the worktree without waiting for extra user confirmation. If gaps are found, send feedback via `mesh_send_peer(targetId: \"\(job.jobId)\", kind: \"directive\", message: \"...\")`."
             return """
-            [🌿 Fork Execution & Pull Request Report]
+            \(header)
             - **Job / Fork Session**: `\(job.jobId)` (\(forkLink)) · Mode: `\(job.effectiveClusterMode.rawValue)` · State: `\(job.state.rawValue)`
-            - **Verification Verdict**: `\(job.verdict ?? "APPROVE")` (Round \(max(job.currentRound, 1))/\(job.maxRounds))
-            \(prSection)
+            - **Verification Verdict**: `\(job.verdict ?? (isAttentionOrFailed ? "PENDING" : "APPROVE"))` (Round \(max(job.currentRound, 1))/\(job.maxRounds))
+            \(prSection)\(errLine)
             - **Execution Summary**: \(fixText)
             - **Verification Summary**: \(revText)\(pipeBlock)\(statBlock)
 
-            [Main Branch Merge Gate] Please verify the verdict, diff scope, and conflict status above; once confirmed, call `mesh_merge_fork(jobId: "\(job.jobId)", strategy: "merge")` directly to merge into `\(baseBranch)` and reclaim the worktree without waiting for extra user confirmation. If gaps are found, send feedback via `mesh_send_peer(targetId: "\(job.jobId)", kind: "directive", message: "...")`.
+            \(actionNote)
             """
         }
+        let zhHeader = isAttentionOrFailed
+            ? "【⚠️ Fork 分支阻塞 / 待处理结果报告】"
+            : "【🌿 Fork 分支修复与 Pull Request 结果报告】"
+        let zhActionNote = isAttentionOrFailed
+            ? "[请主分支处理] 该 Fork 任务已停在 `\(job.state.rawValue)` 状态且未合入。请查看上述错误/复审摘要，按需调用 `mesh_read_peer(targetId: \"\(job.jobId)\")` 排查，并通过 `mesh_send_peer(targetId: \"\(job.jobId)\", kind: \"directive\", message: \"...\")` 补充指令继续修复，或向用户汇报处理。"
+            : "[请主分支审阅核验上述 PR 变更范围、验收结论与主工作区冲突状态；确认无误后无需等待人工二次确认，请直接调用 `mesh_merge_fork(jobId: \"\(job.jobId)\", strategy: \"merge\")` 合入 `\(baseBranch)` 分支并回收隔离 Worktree；若审出漏改或偏差，请通过 `mesh_send_peer(targetId: \"\(job.jobId)\", kind: \"directive\", message: \"...\")` 实时打回返工]"
         return """
-        【🌿 Fork 分支修复与 Pull Request 结果报告】
+        \(zhHeader)
         - **任务与会话**：`\(job.jobId)`（Fork 会话 \(forkLink)）· 模式：`\(job.effectiveClusterMode.displayBadge)` · 状态：`\(job.state.rawValue)`
-        - **验收/复审结论**：`\(job.verdict ?? "APPROVE")`（\(gateLabel) · 第 \(max(job.currentRound, 1))/\(job.maxRounds) 轮）
-        \(prSection)
+        - **验收/复审结论**：`\(job.verdict ?? (isAttentionOrFailed ? "未通过/待处理" : "APPROVE"))`（\(gateLabel) · 第 \(max(job.currentRound, 1))/\(job.maxRounds) 轮）
+        \(prSection)\(errLine)
         - **执行总结**：\(fixText)
         - **验收综述**：\(revText)\(pipeBlock)\(statBlock)
 
-        [请主分支审阅核验上述 PR 变更范围、验收结论与主工作区冲突状态；确认无误后无需等待人工二次确认，请直接调用 `mesh_merge_fork(jobId: "\(job.jobId)", strategy: "merge")` 合入 `\(baseBranch)` 分支并回收隔离 Worktree；若审出漏改或偏差，请通过 `mesh_send_peer(targetId: "\(job.jobId)", kind: "directive", message: "...")` 实时打回返工]
+        \(zhActionNote)
         """
     }
 }

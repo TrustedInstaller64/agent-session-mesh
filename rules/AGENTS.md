@@ -21,12 +21,14 @@
 - `swarm-team`：跨模块强耦合、需公告板对齐接口与强验收（复用内置 `claude-verifier`，免重复复审）
 - `ultracode`：高风险核心重构、复杂并发/算法攻关（复用内置 `claude-verifier`，免重复复审）
 
-## 3. 双向实时管道智能分级自治
-Fork 向主分支发送 `question` / `sync` 时，应传入 `targetId: "parent", jobId: "<jobId>"` 以精确定位所属任务并防止跨任务串线。主分支收到 `[⚡ MESH-DIRECT-PIPE ... kind=question]` 自动唤醒时：
-- **Tier 1（直接秒回）**：代码库既有架构、接口签名、命名约定、测试命令等可查证技术事实 -> 立即核实并调用 `mesh_send_peer(targetId: jobId, kind: "answer", replyTo: msgId, message: "...")` 秒回 Fork，不打扰用户；
-- **Tier 2（请示后转达）**：产品取舍、破坏性契约变更或越界需求 -> 调用 `ask_question` 请示用户后再用 `mesh_send_peer(targetId: jobId, kind: "answer", replyTo: msgId, ...)` 回复 Fork。
+## 3. 双向实时管道智能分级自治与反轮询纪律
+Fork 向主分支发送 `question` / `sync` 时，应传入 `targetId: "parent", jobId: "<jobId>"` 以精确定位所属任务并防止跨任务串线。
+- **严禁 Timer 轮询**：顶层主分支派发 `mesh_fork_fix`（默认 `wait: false`，建议一并传自身 `parentConversationId`）后，**必须立即结束当前回合等待自动唤醒**，严禁调用 `schedule` 设置定时器反复读取 `mesh_read_peer` / `mesh_list_peers`（`PreToolUse` Guard 会直接拦截轮询定时器）。若在 `run_workflow` 工作流脚本内需要同步等待 Fork 结案再进入下一阶段，应直接传 `wait: true`。
+- **主分支收到 `[⚡ MESH-DIRECT-PIPE ... kind=question]` 自动唤醒时**：
+  - **Tier 1（直接秒回）**：代码库既有架构、接口签名、命名约定、测试命令等可查证技术事实 -> 立即核实并调用 `mesh_send_peer(targetId: jobId, kind: "answer", replyTo: msgId, message: "...")` 秒回 Fork，不打扰用户；
+  - **Tier 2（请示后转达）**：产品取舍、破坏性契约变更或越界需求 -> 调用 `ask_question` 请示用户后再用 `mesh_send_peer(targetId: jobId, kind: "answer", replyTo: msgId, ...)` 回复 Fork。
 
 ## 4. 主分支终审确认后直接合入 `main` 与对话归档
-Fork 验收通过并自动准备 PR 后会经内部管道唤醒主分支（Fork 绝不越权自合入或归档）。主分支自主核验：(1) 结论为 `APPROVE` / `VERDICT: PASS`；(2) `diff --stat` 与改动符合目标无越界；(3) 主工作区无阻塞冲突。
+Fork 无论验收通过、遇阻待处理（`needs_attention`）还是失败退出，都会经双擎实时管道（`SendAgentMessage` + `DirectPipeStore`）必达唤醒主分支（Fork 绝不越权自合入或归档）。主分支收到 PR 报告后自主核验：(1) 结论为 `APPROVE` / `VERDICT: PASS`；(2) `diff --stat` 与改动符合目标无越界；(3) 主工作区无阻塞冲突。
 - **核验无误**：无需等待人工二次确认，直接调用 `mesh_merge_fork(jobId: "<jobId>", strategy: "merge")`（如需在合入后自动收起左侧已完成分支对话，可一并传 `archiveConversation: true`，或事后调用 `mesh_archive_fork` 单条/按项目批量归档）合入 `main`、回收临时 Worktree，并向用户汇报闭环摘要；
 - **发现漏改或偏差**：直接调用 `mesh_send_peer(targetId: jobId, kind: "directive", message: "...")` 实时打回 Fork 返工；遇产品级冲突再请示用户。

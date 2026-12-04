@@ -34,6 +34,8 @@ public struct HookToolCall: Equatable {
     public let peerTargetId: String?
     public let peerJobId: String?
     public let peerKind: String?
+    public let schedulePrompt: String?
+    public let isCronSchedule: Bool
 
     public init(
         id: String? = nil,
@@ -43,7 +45,9 @@ public struct HookToolCall: Equatable {
         targetPaths: [String] = [],
         peerTargetId: String? = nil,
         peerJobId: String? = nil,
-        peerKind: String? = nil
+        peerKind: String? = nil,
+        schedulePrompt: String? = nil,
+        isCronSchedule: Bool = false
     ) {
         self.id = id
         self.name = name
@@ -53,6 +57,8 @@ public struct HookToolCall: Equatable {
         self.peerTargetId = peerTargetId
         self.peerJobId = peerJobId
         self.peerKind = peerKind
+        self.schedulePrompt = schedulePrompt
+        self.isCronSchedule = isCronSchedule
     }
 }
 
@@ -108,18 +114,24 @@ public struct HookInput: Equatable {
                 ?? (args?["subagent_type"] as? String)
             let (peerTarget, peerJob, peerKind) = Self.extractPeerMeta(from: args)
             let paths = Self.extractTargetPaths(from: args, fallbackCwd: fallbackCwd)
+            let schedPrompt = (args?["Prompt"] as? String) ?? (args?["prompt"] as? String)
+            let cronRaw = ((args?["CronExpression"] as? String) ?? (args?["cron_expression"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             self.toolCall = HookToolCall(
                 id: tc["id"] as? String, name: name, nestedToolName: nested, subagentType: subType,
-                targetPaths: paths, peerTargetId: peerTarget, peerJobId: peerJob, peerKind: peerKind
+                targetPaths: paths, peerTargetId: peerTarget, peerJobId: peerJob, peerKind: peerKind,
+                schedulePrompt: schedPrompt, isCronSchedule: !cronRaw.isEmpty
             )
         } else if let legacyTool = obj["tool_name"] as? String {
             let args = Self.extractToolArgs(from: obj)
             let nested = (args?["ToolName"] as? String) ?? (args?["toolName"] as? String) ?? (args?["tool_name"] as? String)
             let (peerTarget, peerJob, peerKind) = Self.extractPeerMeta(from: args)
             let paths = Self.extractTargetPaths(from: args, fallbackCwd: fallbackCwd)
+            let schedPrompt = (args?["Prompt"] as? String) ?? (args?["prompt"] as? String)
+            let cronRaw = ((args?["CronExpression"] as? String) ?? (args?["cron_expression"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             self.toolCall = HookToolCall(
                 id: nil, name: legacyTool, nestedToolName: nested,
-                targetPaths: paths, peerTargetId: peerTarget, peerJobId: peerJob, peerKind: peerKind
+                targetPaths: paths, peerTargetId: peerTarget, peerJobId: peerJob, peerKind: peerKind,
+                schedulePrompt: schedPrompt, isCronSchedule: !cronRaw.isEmpty
             )
         } else {
             self.toolCall = nil

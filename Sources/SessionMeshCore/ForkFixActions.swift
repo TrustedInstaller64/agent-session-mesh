@@ -70,10 +70,14 @@ extension ForkFixRunner {
                 return store.get(jobId: job.jobId)
             }
             if turnOutcome == .cancelling {
-                return try store.update(jobId: job.jobId) {
+                let updated = try store.update(jobId: job.jobId) {
                     $0.state = .needsAttention
                     $0.progress.append("桌面端显式 Fork 会话已被手动中止，已跳过自动复审并保留隔离 Worktree 待确认")
                 }
+                if let finalJob = updated {
+                    return notifyParentIfPossible(jobId: finalJob.jobId, force: true) ?? finalJob
+                }
+                return updated
             }
             if turnOutcome == .timedOut {
                 return failJob(jobId: job.jobId, reason: "桌面端显式 Fork 会话等待超时（>1800s）")
@@ -116,10 +120,14 @@ extension ForkFixRunner {
                     continue
                 }
             }
-            return try store.update(jobId: job.jobId) {
+            let updated = try store.update(jobId: job.jobId) {
                 $0.state = .needsAttention
                 $0.progress.append("第 \(round) 轮复审发现 \(pendingBlocking.count) 项待修问题，请在显式 Fork 会话或下方继续追加修复")
             }
+            if let finalJob = updated {
+                return notifyParentIfPossible(jobId: finalJob.jobId, force: true) ?? finalJob
+            }
+            return updated
         }
         return store.get(jobId: job.jobId)
     }
@@ -140,6 +148,9 @@ extension ForkFixRunner {
         var pendingSubagents: [String: Date] = [:]
         var pendingTasks: [String: Date] = [:]
         var pendingWorkflows: [String: Date] = [:]
+        var phaseHandoffUntil: Date? = nil
+        var sawIdleDuringHandoff = false
+        let phaseHandoffGrace = min(15.0, max(explicitIdleGraceSeconds * 6.0, 1.5))
 
         if waitForNextUpdateAfter != nil,
            let existingURL = TranscriptDigest.locateTranscript(conversationId: forkCid, brainRoots: brainRoots),
@@ -163,21 +174,28 @@ extension ForkFixRunner {
             while let nlRange = pendingBuffer.firstRange(of: Data([0x0A])) {
                 let lineData = pendingBuffer.subdata(in: pendingBuffer.startIndex..<nlRange.lowerBound)
                 pendingBuffer.removeSubrange(pendingBuffer.startIndex...nlRange.lowerBound)
+                let prevHandoff = phaseHandoffUntil
                 processTranscriptLine(
                     lineData,
                     jobId: jobId,
                     sawPlannerText: &sawPlannerText,
                     pendingSubagents: &pendingSubagents,
                     pendingTasks: &pendingTasks,
-                    pendingWorkflows: &pendingWorkflows
+                    pendingWorkflows: &pendingWorkflows,
+                    phaseHandoffUntil: &phaseHandoffUntil,
+                    phaseHandoffGrace: phaseHandoffGrace
                 )
+                if phaseHandoffUntil != prevHandoff && phaseHandoffUntil != nil {
+                    sawRunning = false
+                    sawIdleDuringHandoff = false
+                }
             }
         }
 
         func hasActiveBackgroundChildren() -> Bool {
             let now = Date()
             pendingTasks = pendingTasks.filter { now.timeIntervalSince($0.value) < 180.0 }
-            pendingWorkflows = pendingWorkflows.filter { now.timeIntervalSince($0.value) < 1200.0 }
+            pendingWorkflows = pendingWorkflows.filter { now.timeIntervalSince($0.value) < 1800.0 }
             if !pendingTasks.isEmpty || !pendingWorkflows.isEmpty { return true }
             guard !pendingSubagents.isEmpty else { return false }
             for (subCid, spawnedAt) in Array(pendingSubagents) {
@@ -202,10 +220,24 @@ extension ForkFixRunner {
                 switch snap.runState {
                 case "RUN_STATE_RUNNING":
                     sawRunning = true
+                    if sawIdleDuringHandoff {
+                        phaseHandoffUntil = nil
+                        sawIdleDuringHandoff = false
+                    }
                 case "RUN_STATE_CANCELLING":
                     drainTranscript()
                     return .cancelling
                 case "RUN_STATE_IDLE":
+                    drainTranscript()
+                    if let handoffDeadline = phaseHandoffUntil {
+                        if Date() < handoffDeadline {
+                            sawIdleDuringHandoff = true
+                            sawRunning = false
+                            break
+                        }
+                        phaseHandoffUntil = nil
+                        sawIdleDuringHandoff = false
+                    }
                     if hasActiveBackgroundChildren() {
                         sawRunning = true
                         break
