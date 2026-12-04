@@ -42,6 +42,57 @@ public enum TranscriptDigest {
         return nil
     }
 
+    public static func currentFileSize(
+        conversationId: String,
+        brainRoots: [URL] = AppPaths.brainRoots
+    ) -> UInt64? {
+        guard let url = locateTranscript(conversationId: conversationId, brainRoots: brainRoots),
+              let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let size = (attrs[.size] as? NSNumber)?.uint64Value else {
+            return nil
+        }
+        return size
+    }
+
+    /// 从尾部回溯定位最后一条新轮次输入（`USER_INPUT` 或主分支直达管道 `SYSTEM_MESSAGE`）行之后的精确字节偏移，消除 `monitorOnly` 投递后跳至 EOF 漏读同轮事件。
+    public static func offsetAfterLatestUserTurn(
+        conversationId: String,
+        brainRoots: [URL] = AppPaths.brainRoots
+    ) -> UInt64? {
+        guard let fileURL = locateTranscript(conversationId: conversationId, brainRoots: brainRoots),
+              let handle = try? FileHandle(forReadingFrom: fileURL) else {
+            return nil
+        }
+        defer { try? handle.close() }
+        let fileSize = (try? handle.seekToEnd()) ?? 0
+        guard fileSize > 0 else { return 0 }
+        let windowStart = fileSize > tailByteLimit ? (fileSize - tailByteLimit) : 0
+        try? handle.seek(toOffset: windowStart)
+        guard let data = try? handle.readToEnd(), !data.isEmpty else { return fileSize }
+
+        var cursor = data.startIndex
+        if windowStart > 0, let firstNL = data.firstIndex(of: 0x0A) {
+            cursor = data.index(after: firstNL)
+        }
+        var latestTurnEndOffset: UInt64?
+        while cursor < data.endIndex {
+            let lineEnd = data[cursor...].firstIndex(of: 0x0A) ?? data.endIndex
+            let lineSlice = data[cursor..<lineEnd]
+            let nextCursor = lineEnd < data.endIndex ? data.index(after: lineEnd) : data.endIndex
+            if !lineSlice.isEmpty,
+               let obj = try? JSONSerialization.jsonObject(with: Data(lineSlice)) as? [String: Any] {
+                let type = (obj["type"] as? String) ?? ""
+                let content = (obj["content"] as? String) ?? ""
+                if type == "USER_INPUT" || (type == "SYSTEM_MESSAGE" && content.contains("MESH-DIRECT-PIPE")) {
+                    let relBytes = data.distance(from: data.startIndex, to: nextCursor)
+                    latestTurnEndOffset = windowStart + UInt64(relBytes)
+                }
+            }
+            cursor = nextCursor
+        }
+        return latestTurnEndOffset ?? fileSize
+    }
+
     public static func extractSummary(
         conversationId: String,
         maxChars: Int = 1800,

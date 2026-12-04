@@ -9,23 +9,14 @@ extension HookHandlers {
         let allowedWorktrees: [String]
     }
 
-    static func checkForkFileWriteGuard(
-        input: HookInput,
-        toolCall: HookToolCall,
-        owningJob: ForkJobRecord?,
-        forkJobsURL: URL
-    ) -> String? {
+    static func checkForkFileWriteGuard(input: HookInput, toolCall: HookToolCall, owningJob: ForkJobRecord?, forkJobsURL: URL) -> String? {
         let scopes = resolveProtectedScopes(owningJob: owningJob, forkJobsURL: forkJobsURL)
         guard !scopes.isEmpty else { return nil }
-
-        let candidates = toolCall.targetPaths.isEmpty
-            ? [input.effectiveWorkspace].compactMap { $0 }.filter { !$0.isEmpty }
-            : toolCall.targetPaths
+        let candidates = toolCall.targetPaths.isEmpty ? [input.effectiveWorkspace].compactMap { $0 }.filter { !$0.isEmpty } : toolCall.targetPaths
         if candidates.isEmpty {
             let hint = scopes.first?.displayWorktree ?? AppPaths.worktreesDirectory.path
             return "[agy-session-mesh] 当前处于隔离 Fork 会话，写操作缺少可核验路径（Fail-Closed 拒绝）；请显式指向隔离 Worktree：\(hint)"
         }
-
         for targetPath in candidates {
             let resolvedTarget = canonicalPath(targetPath)
             for scope in scopes {
@@ -40,25 +31,18 @@ extension HookHandlers {
         return nil
     }
 
-    static func checkForkCommandWriteGuard(
-        input: HookInput,
-        toolCall: HookToolCall,
-        owningJob: ForkJobRecord?,
-        forkJobsURL: URL
-    ) -> String? {
+    static func checkForkCommandWriteGuard(input: HookInput, toolCall: HookToolCall, owningJob: ForkJobRecord?, forkJobsURL: URL) -> String? {
+        for inv in toolCall.commandInvocations where matchesForbiddenMeshCLICommand(expandTildeInCommand(inv.command)) {
+            return "[agy-session-mesh] Fork 隔离会话禁止通过命令行调用 agy-session-mesh (fork-fix|merge|archive|cancel|install|uninstall)；PR 合入、取消与归档由主分支统一裁决。"
+        }
         let scopes = resolveProtectedScopes(owningJob: owningJob, forkJobsURL: forkJobsURL)
         guard !scopes.isEmpty else { return nil }
-
         if toolCall.commandInvocations.isEmpty {
             if let cwd = input.effectiveWorkspace, !cwd.isEmpty {
                 let resolvedCwd = canonicalPath(cwd)
-                for scope in scopes {
-                    let inWs = isSameOrSubpath(resolvedCwd, of: scope.canonicalWorkspace)
-                    let inWt = scope.allowedWorktrees.contains { isSameOrSubpath(resolvedCwd, of: $0) }
-                    if inWs && !inWt {
-                        let wtHint = scope.displayWorktree ?? AppPaths.worktreesDirectory.path
-                        return "[agy-session-mesh] 当前处于隔离 Fork 会话，拒绝在主工作区执行无法解析命令参数的命令工具；请在隔离 Worktree（\(wtHint)）内执行。"
-                    }
+                for scope in scopes where isSameOrSubpath(resolvedCwd, of: scope.canonicalWorkspace) && !scope.allowedWorktrees.contains(where: { isSameOrSubpath(resolvedCwd, of: $0) }) {
+                    let wtHint = scope.displayWorktree ?? AppPaths.worktreesDirectory.path
+                    return "[agy-session-mesh] 当前处于隔离 Fork 会话，拒绝在主工作区执行无法解析命令参数的命令工具；请在隔离 Worktree（\(wtHint)）内执行。"
                 }
             }
             return nil
@@ -67,43 +51,25 @@ extension HookHandlers {
         for inv in toolCall.commandInvocations {
             let expandedCmd = expandTildeInCommand(inv.command)
             guard containsShellWritePrimitive(expandedCmd) else { continue }
-
             let baseCwd = (inv.cwd ?? input.effectiveWorkspace).map(canonicalPath)
             let cdTargets = extractCommandDirectories(from: expandedCmd, baseCwd: baseCwd)
-
             for scope in scopes {
                 var masked = expandedCmd
-                for wt in scope.allowedWorktrees where !wt.isEmpty {
+                for wt in scope.allowedWorktrees + [scope.displayWorktree ?? ""] where !wt.isEmpty {
                     masked = masked.replacingOccurrences(of: wt, with: "__ALLOWED_WT__")
                 }
-                if let rawWt = scope.displayWorktree, !rawWt.isEmpty {
-                    masked = masked.replacingOccurrences(of: rawWt, with: "__ALLOWED_WT__")
-                }
-
-                let referencesMainExplicitly = pathAppearsInCommand(scope.canonicalWorkspace, in: masked)
-                    || pathAppearsInCommand(scope.rawWorkspace, in: masked)
                 let wtHint = scope.displayWorktree ?? AppPaths.worktreesDirectory.path
-
-                if referencesMainExplicitly {
+                if pathAppearsInCommand(scope.canonicalWorkspace, in: masked) || pathAppearsInCommand(scope.rawWorkspace, in: masked) {
                     return "[agy-session-mesh] 当前处于隔离 Fork 会话，严禁通过命令工具跨目录写入或修改主工作区 \(scope.displayWorkspace)；所有写入命令必须限定在隔离 Worktree：\(wtHint)"
                 }
-
-                let enteredMainViaCd = cdTargets.contains { dir in
-                    isSameOrSubpath(dir, of: scope.canonicalWorkspace)
-                        && !scope.allowedWorktrees.contains(where: { isSameOrSubpath(dir, of: $0) })
-                }
-                let enteredAllowedWtFirst: Bool = {
-                    guard let firstDir = cdTargets.first else { return false }
-                    return scope.allowedWorktrees.contains { isSameOrSubpath(firstDir, of: $0) } && !enteredMainViaCd
-                }()
-
+                let enteredMainViaCd = cdTargets.contains { dir in isSameOrSubpath(dir, of: scope.canonicalWorkspace) && !scope.allowedWorktrees.contains(where: { wt in isSameOrSubpath(dir, of: wt) }) }
                 if enteredMainViaCd {
                     return "[agy-session-mesh] 当前处于隔离 Fork 会话，严禁 cd / git -C 切入主工作区 \(scope.displayWorkspace) 执行写操作；请改为操作隔离 Worktree：\(wtHint)"
                 }
-                if let baseCwd,
-                   !enteredAllowedWtFirst,
-                   isSameOrSubpath(baseCwd, of: scope.canonicalWorkspace),
-                   !scope.allowedWorktrees.contains(where: { isSameOrSubpath(baseCwd, of: $0) }) {
+                let enteredAllowedWtFirst = cdTargets.first.map { firstDir in
+                    matchesRegex(pattern: "^\\s*cd\\s+", in: expandedCmd) && scope.allowedWorktrees.contains { isSameOrSubpath(firstDir, of: $0) }
+                } ?? false
+                if let baseCwd, !enteredAllowedWtFirst, isSameOrSubpath(baseCwd, of: scope.canonicalWorkspace), !scope.allowedWorktrees.contains(where: { isSameOrSubpath(baseCwd, of: $0) }) {
                     return "[agy-session-mesh] 当前处于隔离 Fork 会话，检测到命令工作目录位于主工作区 \(scope.displayWorkspace) 且包含写原语；请先 `cd \"\(wtHint)\"` 或传 `cwd: \"\(wtHint)\"`。"
                 }
             }
@@ -212,6 +178,13 @@ extension HookHandlers {
             "轮询", "状态", "进度", "是否完成", "跑完", "结案", "验收", "复审", "合入"
         ]
         return pollKeywords.contains { lowerPrompt.contains($0) }
+    }
+
+    private static func matchesForbiddenMeshCLICommand(_ cmd: String) -> Bool {
+        matchesRegex(
+            pattern: "(?:^|[;&|()\\s\"'/])agy-session-mesh(?:\"|')?\\s+(?:fork-fix|merge|archive|cancel|install|uninstall)\\b",
+            in: cmd
+        )
     }
 
     private static func containsShellWritePrimitive(_ cmd: String) -> Bool {

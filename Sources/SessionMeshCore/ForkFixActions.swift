@@ -44,6 +44,7 @@ extension ForkFixRunner {
         )
 
         var waitAfter: Date? = nil
+        var nextTranscriptOffset: UInt64? = nil
         for round in 1...job.maxRounds {
             if round > 1 {
                 if let updated = try store.update(jobId: job.jobId, mutate: {
@@ -60,8 +61,10 @@ extension ForkFixRunner {
                 worktreePath: job.worktreePath,
                 config: lsConfig,
                 timeout: 1800,
-                waitForNextUpdateAfter: waitAfter
+                waitForNextUpdateAfter: waitAfter,
+                initialTranscriptOffset: nextTranscriptOffset
             )
+            nextTranscriptOffset = nil
             if isCanceled(job.jobId) || turnOutcome == .canceled {
                 return store.get(jobId: job.jobId)
             }
@@ -104,6 +107,7 @@ extension ForkFixRunner {
                     delivery: .direct,
                     content: retryPrompt
                 )
+                let preDeliverOffset = TranscriptDigest.currentFileSize(conversationId: forkCid, brainRoots: brainRoots)
                 waitAfter = ConversationAPI.getConversation(conversationId: forkCid, config: lsConfig)?.updateTime
                 let pushed = ConversationAPI.deliverDirectPipeMessage(
                     retryMsg,
@@ -111,6 +115,7 @@ extension ForkFixRunner {
                     config: lsConfig
                 )
                 if pushed {
+                    nextTranscriptOffset = preDeliverOffset ?? 0
                     var recorded = retryMsg
                     recorded.deliveredViaLS = true
                     recorded.deliveredViaHookAt = Date()

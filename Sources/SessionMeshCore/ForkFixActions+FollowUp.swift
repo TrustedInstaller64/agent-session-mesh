@@ -31,6 +31,10 @@ extension ForkFixRunner {
                job.executionMode == "gui",
                let forkCid = job.forkConversationId, !forkCid.isEmpty,
                let lsConfig = endpointProvider() {
+                let monitorStartOffset = TranscriptDigest.offsetAfterLatestUserTurn(
+                    conversationId: forkCid,
+                    brainRoots: brainRoots
+                )
                 let previousUpdateTime = ConversationAPI.getConversation(conversationId: forkCid, config: lsConfig)?.updateTime
                 if let updated = try store.update(jobId: jobId, mutate: {
                     $0.state = .fixing
@@ -46,7 +50,8 @@ extension ForkFixRunner {
                     worktreePath: job.worktreePath,
                     config: lsConfig,
                     timeout: 1800,
-                    waitForNextUpdateAfter: previousUpdateTime
+                    waitForNextUpdateAfter: previousUpdateTime,
+                    initialTranscriptOffset: monitorStartOffset
                 )
                 if isCanceled(jobId) || outcome == .canceled { return store.get(jobId: jobId) ?? job }
                 if outcome == .cancelling {
@@ -136,7 +141,7 @@ extension ForkFixRunner {
         )
         let markdown = SpawnTemplate.buildParentReportMarkdown(job: job, pipeMessages: recent)
         let fromCid = (job.forkConversationId?.isEmpty == false) ? job.forkConversationId! : job.jobId
-        let isWarn = (job.state == .needsAttention || job.state == .failed)
+        let isWarn = (job.state == .needsAttention || job.state == .failed || job.state == .canceled)
         let title: String
         if job.state == .merged {
             title = "✅ Fork 自动合入完成报告 (\(job.jobId))"

@@ -124,6 +124,7 @@ public enum MCPToolSchemas {
                     "jobId": ["type": "string", "description": "目标 Fork 任务 jobId 或 forkConversationId（与 allCompleted 二选一）"],
                     "allCompleted": ["type": "boolean", "description": "是否批量归档所有已结案（merged/pr_created/failed/canceled）的 Fork 分支对话（默认 false）"],
                     "workspacePath": ["type": "string", "description": "批量归档时限定的工作区路径（可选）"],
+                    "parentConversationId": ["type": "string", "description": "批量归档时限定的父会话 ID（可选）"],
                     "force": ["type": "boolean", "description": "单任务归档时是否允许强制归档 ready_to_merge / needs_attention 状态的分支对话（默认 false）"]
                 ]
             ]

@@ -21,7 +21,8 @@ public enum SessionMeshCLI {
     public static func run(
         arguments: [String],
         environment: [String: String] = ProcessInfo.processInfo.environment,
-        runner: ForkFixRunner? = nil
+        runner: ForkFixRunner? = nil,
+        currentDirectoryPath: String = FileManager.default.currentDirectoryPath
     ) -> Int32 {
         Shell.enableDatalessMaterialization()
         guard let cmd = arguments.first else {
@@ -48,19 +49,19 @@ public enum SessionMeshCLI {
         case "hook-start", "hook-prompt", "hook-stop", "hook-guard":
             return runHook(command: cmd)
         case "fork-fix":
-            return runForkFix(rest, runner: runner)
+            return runForkFix(rest, environment: environment, cwd: currentDirectoryPath, runner: runner)
         case "run-job":
             return runJobWorker(rest, runner: runner)
         case "send":
-            return runSend(rest, environment: environment, runner: runner)
+            return runSend(rest, environment: environment, cwd: currentDirectoryPath, runner: runner)
         case "merge":
-            return runMerge(rest, runner: runner)
+            return runMerge(rest, environment: environment, cwd: currentDirectoryPath, runner: runner)
         case "archive":
-            return runArchive(rest, environment: environment, runner: runner)
+            return runArchive(rest, environment: environment, cwd: currentDirectoryPath, runner: runner)
         case "notify-parent":
             return runNotifyParent(rest, runner: runner)
         case "cancel":
-            return runCancel(rest, runner: runner)
+            return runCancel(rest, environment: environment, cwd: currentDirectoryPath, runner: runner)
         case "status":
             return runStatus(rest, store: runner?.store)
         default:

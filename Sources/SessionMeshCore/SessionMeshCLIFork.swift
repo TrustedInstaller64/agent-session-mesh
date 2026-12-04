@@ -1,7 +1,17 @@
 import Foundation
 
 extension SessionMeshCLI {
-    static func runForkFix(_ args: [String], runner customRunner: ForkFixRunner? = nil) -> Int32 {
+    static func runForkFix(
+        _ args: [String],
+        environment env: [String: String] = ProcessInfo.processInfo.environment,
+        cwd: String = FileManager.default.currentDirectoryPath,
+        runner customRunner: ForkFixRunner? = nil
+    ) -> Int32 {
+        let runner = customRunner ?? ForkFixRunner()
+        if isForkCaller(environment: env, cwd: cwd, runner: runner, checkDefaultWorktreesRoot: customRunner == nil) {
+            writeErr("Fork 隔离会话禁止调用 fork-fix")
+            return 1
+        }
         let flags = parseFlags(args)
         let wait = flags.booleans.contains("wait")
         var req: ForkFixRequest
@@ -22,7 +32,7 @@ extension SessionMeshCLI {
             }
             req = decoded
         } else {
-            let ws = flags.values["workspace"] ?? FileManager.default.currentDirectoryPath
+            let ws = flags.values["workspace"] ?? cwd
             req = ForkFixRequest(
                 workspacePath: ws,
                 parentConversationId: flags.values["cid"],
@@ -41,7 +51,6 @@ extension SessionMeshCLI {
             )
         }
 
-        let runner = customRunner ?? ForkFixRunner()
         do {
             let job: ForkJobRecord
             if wait {
@@ -76,6 +85,7 @@ extension SessionMeshCLI {
     static func runSend(
         _ args: [String],
         environment env: [String: String] = ProcessInfo.processInfo.environment,
+        cwd: String = FileManager.default.currentDirectoryPath,
         runner customRunner: ForkFixRunner? = nil
     ) -> Int32 {
         let flags = parseFlags(args)
@@ -126,150 +136,18 @@ extension SessionMeshCLI {
                 printJSON(outcome)
                 return 0
             }
-            let updated = try (customRunner ?? ForkFixRunner()).sendFollowUp(
+            let activeRunner = customRunner ?? ForkFixRunner()
+            if isForkCaller(environment: env, cwd: cwd, runner: activeRunner, checkDefaultWorktreesRoot: customRunner == nil) {
+                writeErr("Fork 隔离会话调用 send 必须指定 --target-id parent")
+                return 1
+            }
+            let updated = try activeRunner.sendFollowUp(
                 jobId: targetId,
                 message: msg,
                 runReview: !flags.booleans.contains("no-review"),
                 monitorOnly: monitorOnly
             )
             printJSON(updated)
-            return 0
-        } catch {
-            writeErr(error.localizedDescription)
-            return 1
-        }
-    }
-
-    static func runMerge(_ args: [String], runner customRunner: ForkFixRunner? = nil) -> Int32 {
-        let flags = parseFlags(args)
-        guard let jobId = flags.values["job-id"], !jobId.isEmpty else {
-            writeErr("缺少 --job-id")
-            return 1
-        }
-        do {
-            let result = try (customRunner ?? ForkFixRunner()).mergeJob(
-                jobId: jobId,
-                strategy: flags.values["strategy"] ?? "auto",
-                prTitle: flags.values["pr-title"],
-                prBody: flags.values["pr-body"],
-                baseBranch: flags.values["base-branch"],
-                keepWorktree: flags.booleans.contains("keep-worktree"),
-                force: flags.booleans.contains("force"),
-                archiveConversation: flags.booleans.contains("archive")
-            )
-            printJSON(result)
-            return 0
-        } catch {
-            writeErr(error.localizedDescription)
-            return 1
-        }
-    }
-
-    static func runArchive(
-        _ args: [String],
-        environment env: [String: String] = ProcessInfo.processInfo.environment,
-        runner customRunner: ForkFixRunner? = nil
-    ) -> Int32 {
-        if env["AGY_SESSION_MESH_ROLE"] == "fork" {
-            writeErr("Fork 隔离会话禁止调用 archive")
-            return 1
-        }
-        let flags = parseFlags(args)
-        let activeRunner = customRunner ?? ForkFixRunner()
-        do {
-            if flags.booleans.contains("all-completed") {
-                let batch = try activeRunner.archiveCompletedForkConversations(
-                    workspacePath: flags.values["workspace"],
-                    parentConversationId: flags.values["cid"]
-                )
-                printJSON(batch)
-                return 0
-            }
-            guard let jobId = flags.values["job-id"], !jobId.isEmpty else {
-                writeErr("缺少 --job-id（或使用 --all-completed）")
-                return 1
-            }
-            let archived = try activeRunner.archiveForkConversation(
-                jobId: jobId,
-                force: flags.booleans.contains("force")
-            )
-            printJSON(archived)
-            return 0
-        } catch {
-            writeErr(error.localizedDescription)
-            return 1
-        }
-    }
-
-    static func runCancel(_ args: [String], runner customRunner: ForkFixRunner? = nil) -> Int32 {
-        let flags = parseFlags(args)
-        guard let jobId = flags.values["job-id"], !jobId.isEmpty else {
-            writeErr("缺少 --job-id")
-            return 1
-        }
-        do {
-            let result = try (customRunner ?? ForkFixRunner()).cancelJob(
-                jobId: jobId,
-                archiveConversation: flags.booleans.contains("archive")
-            )
-            printJSON(result)
-            return 0
-        } catch {
-            writeErr(error.localizedDescription)
-            return 1
-        }
-    }
-
-    static func runStatus(_ args: [String], store customStore: ForkJobStore? = nil) -> Int32 {
-        let flags = parseFlags(args)
-        let store = customStore ?? ForkJobStore()
-        if let jobId = flags.values["job-id"], !jobId.isEmpty {
-            guard let job = store.get(jobId: jobId) else {
-                writeErr("未找到任务：\(jobId)")
-                return 1
-            }
-            printJSON(job)
-            return 0
-        }
-        if flags.values["cid"] != nil || flags.values["workspace"] != nil {
-            let job = store.latest(parentConversationId: flags.values["cid"], workspacePath: flags.values["workspace"])
-            if let job {
-                printJSON(job)
-            } else {
-                print("null")
-            }
-            return 0
-        }
-        printJSON(store.loadAll())
-        return 0
-    }
-
-    static func runNotifyParent(_ args: [String], runner customRunner: ForkFixRunner? = nil) -> Int32 {
-        let flags = parseFlags(args)
-        guard let jobId = flags.values["job-id"], !jobId.isEmpty else {
-            writeErr("缺少 --job-id")
-            return 1
-        }
-        do {
-            let outcome = try (customRunner ?? ForkFixRunner()).buildAndMarkParentReport(
-                jobId: jobId,
-                markReported: flags.booleans.contains("mark-reported"),
-                sendViaLS: flags.booleans.contains("send-ls")
-            )
-            struct ReportDTO: Encodable {
-                let jobId: String
-                let parentConversationId: String?
-                let sentViaLS: Bool
-                let markdown: String
-                let job: ForkJobRecord
-            }
-            printJSON(ReportDTO(
-                jobId: outcome.job.jobId,
-                parentConversationId: outcome.job.parentConversationId,
-                sentViaLS: outcome.sentViaLS,
-                markdown: outcome.markdown,
-                job: outcome.job
-            ))
             return 0
         } catch {
             writeErr(error.localizedDescription)

@@ -12,13 +12,20 @@ extension ForkFixRunner {
     static let defaultWorkflowSoftTimeout: TimeInterval = 180.0
     static let defaultTaskSoftTimeout: TimeInterval = 120.0
 
+    private static let spectatorExecutables: Set<String> = [
+        "agy-session-mesh", "ps", "tail", "cat", "less", "more", "head",
+        "grep", "egrep", "fgrep", "rg", "awk", "sed", "wc", "ls", "find", "stat", "lsof"
+    ]
+
     func waitForExplicitTurn(
         jobId: String,
         forkCid: String,
         worktreePath: String? = nil,
         config: ConversationAPI.EndpointConfig,
         timeout: TimeInterval = 1800,
-        waitForNextUpdateAfter: Date? = nil
+        waitForNextUpdateAfter: Date? = nil,
+        initialTranscriptOffset: UInt64? = nil,
+        processLivenessChecker: (([String], String, String?) -> Bool)? = nil
     ) -> ExplicitTurnOutcome {
         let startTime = Date()
         let effectiveTimeout = max(2.0, timeout)
@@ -34,11 +41,14 @@ extension ForkFixRunner {
         var phaseHandoffUntil: Date? = nil
         var sawIdleDuringHandoff = false
         let phaseHandoffGrace = min(15.0, max(explicitIdleGraceSeconds * 6.0, 1.5))
+        let checkLive = processLivenessChecker ?? { ids, cid, wt in
+            Self.hasLiveWorkflowOrTaskProcess(taskIds: ids, forkCid: cid, worktreePath: wt)
+        }
 
-        if waitForNextUpdateAfter != nil,
-           let existingURL = TranscriptDigest.locateTranscript(conversationId: forkCid, brainRoots: brainRoots),
-           let attrs = try? FileManager.default.attributesOfItem(atPath: existingURL.path),
-           let size = (attrs[.size] as? NSNumber)?.uint64Value {
+        if let explicitOffset = initialTranscriptOffset {
+            readOffset = explicitOffset
+        } else if waitForNextUpdateAfter != nil,
+                  let size = TranscriptDigest.currentFileSize(conversationId: forkCid, brainRoots: brainRoots) {
             readOffset = size
         }
 
@@ -47,6 +57,7 @@ extension ForkFixRunner {
                   let handle = try? FileHandle(forReadingFrom: transcriptURL) else { return }
             defer { try? handle.close() }
             let fileSize = (try? handle.seekToEnd()) ?? 0
+            if readOffset > fileSize { readOffset = 0 }
             guard fileSize > readOffset else { return }
             do {
                 try handle.seek(toOffset: readOffset)
@@ -84,6 +95,24 @@ extension ForkFixRunner {
             }
         }
 
+        func pruneBackgroundMap(_ entries: inout [String: Date], softCap: TimeInterval, probeGrace: TimeInterval, now: Date) {
+            guard !entries.isEmpty else { return }
+            let agedKeys = entries.filter { now.timeIntervalSince($0.value) >= probeGrace }.map(\.key)
+            guard !agedKeys.isEmpty else { return }
+            let resolvedWt = worktreePath ?? store.get(jobId: jobId)?.worktreePath
+            let anyAlive = checkLive(agedKeys, forkCid, resolvedWt)
+            for key in agedKeys {
+                guard let startedAt = entries[key] else { continue }
+                let age = now.timeIntervalSince(startedAt)
+                let singleAlive = anyAlive && checkLive([key], forkCid, resolvedWt)
+                if !singleAlive {
+                    entries.removeValue(forKey: key)
+                } else if key == "wf-active" && age >= softCap {
+                    entries.removeValue(forKey: key)
+                }
+            }
+        }
+
         func hasActiveBackgroundChildren() -> Bool {
             let now = Date()
             let workflowSoftCap = min(Self.defaultWorkflowSoftTimeout, max(0.8, effectiveTimeout * 0.2))
@@ -95,31 +124,9 @@ extension ForkFixRunner {
                 pendingWorkflowLaunchUntil = nil
             }
 
-            pendingTasks = pendingTasks.filter { now.timeIntervalSince($0.value) < taskSoftCap }
-            pendingWorkflows = pendingWorkflows.filter { now.timeIntervalSince($0.value) < workflowSoftCap }
+            pruneBackgroundMap(&pendingWorkflows, softCap: workflowSoftCap, probeGrace: probeGrace, now: now)
+            pruneBackgroundMap(&pendingTasks, softCap: taskSoftCap, probeGrace: probeGrace, now: now)
 
-            if !pendingWorkflows.isEmpty {
-                let agedOutOfGrace = pendingWorkflows.contains { now.timeIntervalSince($0.value) >= probeGrace }
-                if agedOutOfGrace,
-                   !Self.hasLiveWorkflowOrTaskProcess(
-                       taskIds: Array(pendingWorkflows.keys),
-                       forkCid: forkCid,
-                       worktreePath: worktreePath ?? store.get(jobId: jobId)?.worktreePath
-                   ) {
-                    pendingWorkflows = pendingWorkflows.filter { now.timeIntervalSince($0.value) < probeGrace }
-                }
-            }
-            if !pendingTasks.isEmpty {
-                let agedTasks = pendingTasks.contains { now.timeIntervalSince($0.value) >= probeGrace }
-                if agedTasks,
-                   !Self.hasLiveWorkflowOrTaskProcess(
-                       taskIds: Array(pendingTasks.keys),
-                       forkCid: forkCid,
-                       worktreePath: worktreePath ?? store.get(jobId: jobId)?.worktreePath
-                   ) {
-                    pendingTasks = pendingTasks.filter { now.timeIntervalSince($0.value) < probeGrace }
-                }
-            }
             if !pendingTasks.isEmpty || !pendingWorkflows.isEmpty { return true }
             guard !pendingSubagents.isEmpty else { return false }
 
@@ -195,28 +202,47 @@ extension ForkFixRunner {
     static func hasLiveWorkflowOrTaskProcess(
         taskIds: [String],
         forkCid: String,
-        worktreePath: String?
+        worktreePath: String?,
+        psOutputOverride: String? = nil
     ) -> Bool {
-        guard let res = Shell.run(executable: "/bin/ps", arguments: ["-ax", "-o", "pid=,command="], timeout: 1.0),
-              res.status == 0 else {
-            return false
+        let stdout: String
+        if let override = psOutputOverride {
+            stdout = override
+        } else {
+            guard let res = Shell.run(executable: "/bin/ps", arguments: ["-ax", "-o", "pid=,command="], timeout: 1.0),
+                  res.status == 0 else {
+                return false
+            }
+            stdout = res.stdout
         }
         let myPid = ProcessInfo.processInfo.processIdentifier
         let validIds = taskIds.filter { !$0.isEmpty }
         let wt = worktreePath?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        for rawLine in res.stdout.split(separator: "\n") {
+        for rawLine in stdout.split(separator: "\n") {
             let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
             let parts = trimmed.split(maxSplits: 1, whereSeparator: \.isWhitespace)
             guard parts.count == 2, let pid = Int32(parts[0]), pid != myPid else { continue }
             let cmd = String(parts[1])
-            if cmd.contains("agy-session-mesh") { continue }
-            if validIds.contains(where: { cmd.contains($0) }) { return true }
-            if !forkCid.isEmpty && cmd.contains(forkCid) { return true }
-            if !wt.isEmpty && cmd.contains(wt) && (cmd.contains("python") || cmd.contains("workflow") || cmd.contains("ultracode")) {
-                return true
-            }
+            if isSpectatorCommand(cmd) { continue }
+            if validIds.contains(where: { $0 != "wf-active" && cmd.contains($0) }) { return true }
+            let isWorkflowScript = cmd.contains("ultracode") || cmd.contains("workflow")
+            if isWorkflowScript && !forkCid.isEmpty && cmd.contains(forkCid) { return true }
+            if isWorkflowScript && !wt.isEmpty && cmd.contains(wt) { return true }
         }
         return false
+    }
+
+    static func isSpectatorCommand(_ cmd: String) -> Bool {
+        let tokens = cmd.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !tokens.isEmpty else { return true }
+        var exeToken = tokens[0]
+        if (exeToken == "/usr/bin/env" || exeToken == "env"), tokens.count > 1 {
+            if let next = tokens.dropFirst().first(where: { !$0.contains("=") && !$0.hasPrefix("-") }) {
+                exeToken = next
+            }
+        }
+        let base = URL(fileURLWithPath: exeToken.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))).lastPathComponent.lowercased()
+        return spectatorExecutables.contains(base)
     }
 
     private func sleepInterruptibly(seconds: TimeInterval, jobId: String) {
