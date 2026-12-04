@@ -159,6 +159,14 @@ struct Round2ReviewFixesTests {
         job.state = .readyToMerge
         _ = try store.upsert(job)
 
+        let wtOther = root.appendingPathComponent("worktrees/wt-fork-02", isDirectory: true)
+        try FileManager.default.createDirectory(at: wtOther, withIntermediateDirectories: true)
+        var otherJob = ForkJobRecord(jobId: "mf-victim02", parentConversationId: "main-cid-2", projectRoot: repo.path, workspacePath: repo.path, title: "t2", goal: "g2", executionMode: "gui")
+        otherJob.forkConversationId = "gui-fork-cid-02"
+        otherJob.worktreePath = wtOther.path
+        otherJob.state = .fixing
+        _ = try store.upsert(otherJob)
+
         let runner = ForkFixRunner(store: store, worktreesRoot: root.appendingPathComponent("worktrees"), agyExecutable: "/bin/echo", endpointProvider: { nil })
 
         // 1. 桌面端 GUI Fork（无 AGY_SESSION_MESH_ROLE，仅凭 cwd 在 worktree 或 ANTIGRAVITY_CONVERSATION_ID 归属）调用特权 CLI 子命令全部返回 1
@@ -169,23 +177,56 @@ struct Round2ReviewFixesTests {
             ["cancel", "--job-id", "mf-cli01"],
             ["send", "--job-id", "mf-cli01", "--message", "self-followup"]
         ] {
-            // 按 worktree cwd 识别拦截
             #expect(SessionMeshCLI.run(arguments: forbiddenArgs, environment: [:], runner: runner, currentDirectoryPath: wt.path) == 1)
-            // 按 GUI forkConversationId / descendantConversationId 识别拦截
             #expect(SessionMeshCLI.run(arguments: forbiddenArgs, environment: ["ANTIGRAVITY_CONVERSATION_ID": "gui-fork-cid-01"], runner: runner, currentDirectoryPath: repo.path) == 1)
             #expect(SessionMeshCLI.run(arguments: forbiddenArgs, environment: ["ANTIGRAVITY_CONVERSATION_ID": "gui-subworker-cid-01"], runner: runner, currentDirectoryPath: repo.path) == 1)
         }
 
-        // 2. PreToolUse 命令守卫：即使 cwd 在隔离 worktree 内，也硬拦截 agy-session-mesh merge/fork-fix/archive/cancel；并拦截先写主工作区再 cd worktree 的绕过
+        // 1b. P1 补修验证：拒绝 --role main 覆盖提权、拒绝 GUI Fork（仅 cwd 在 worktree）执行 send --target-id <other> --kind directive 或伪造跨任务 --job-id
+        #expect(SessionMeshCLI.run(
+            arguments: ["send", "--target-id", "parent", "--job-id", "mf-cli01", "--role", "main", "--message", "spoof-role"],
+            environment: ["AGY_SESSION_MESH_ROLE": "fork", "AGY_SESSION_MESH_JOB_ID": "mf-cli01"],
+            runner: runner, currentDirectoryPath: wt.path
+        ) == 1)
+        #expect(SessionMeshCLI.run(
+            arguments: ["send", "--target-id", "mf-victim02", "--kind", "directive", "--message", "hijack-other"],
+            environment: [:],
+            runner: runner, currentDirectoryPath: wt.path
+        ) == 1)
+        #expect(SessionMeshCLI.run(
+            arguments: ["send", "--target-id", "mf-victim02", "--kind", "sync", "--message", "spoof-parent-of-other"],
+            environment: [:],
+            runner: runner, currentDirectoryPath: wt.path
+        ) == 1)
+        #expect(SessionMeshCLI.run(
+            arguments: ["send", "--target-id", "parent", "--kind", "directive", "--message", "impersonate-main"],
+            environment: [:],
+            runner: runner, currentDirectoryPath: wt.path
+        ) == 1)
+        #expect(runner.pipeStore.loadMailbox(for: "main-cid-2").isEmpty)
+        #expect(runner.pipeStore.loadMailbox(for: "gui-fork-cid-02").isEmpty)
+
+        // 合法 GUI Fork 在自身活跃 worktree 内向自身 parent 发送 sync/question 正常放行
+        _ = try store.update(jobId: "mf-cli01") { $0.state = .fixing }
+        #expect(SessionMeshCLI.run(
+            arguments: ["send", "--target-id", "parent", "--kind", "sync", "--message", "legit-wt-sync"],
+            environment: [:],
+            runner: runner, currentDirectoryPath: wt.path
+        ) == 0)
+        #expect(runner.pipeStore.loadMailbox(for: "main-cid-1").contains(where: { $0.content == "legit-wt-sync" }))
+
+        // 2. PreToolUse 命令守卫：拦截特权子命令、拦截 agy-session-mesh send --role main / --kind directive / --target-id <other>、以及后置 cd 绕过
         func guardCheck(_ cmd: String, cwd: String) throws -> String {
             let raw = #"{"hookEventName":"PreToolUse","conversationId":"gui-fork-cid-01","cwd":"\#(cwd)","toolCall":{"name":"run_command","args":{"CommandLine":\#(String(decoding: try JSONSerialization.data(withJSONObject: [cmd]), as: UTF8.self).dropFirst().dropLast())}}}"#
             return HookHandlers.handleGuard(try #require(HookInput(data: Data(raw.utf8))), environment: [:], forkJobsURL: jobsURL)
         }
-        // 将状态标回活跃 fixing 验证 PreToolUse 拦截
-        _ = try store.update(jobId: "mf-cli01") { $0.state = .fixing }
         #expect(try guardCheck("./bin/agy-session-mesh merge --job-id mf-cli01", cwd: wt.path).contains("\"decision\":\"deny\""))
         #expect(try guardCheck("agy-session-mesh fork-fix --workspace .", cwd: wt.path).contains("\"decision\":\"deny\""))
         #expect(try guardCheck("agy-session-mesh cancel --job-id mf-cli01", cwd: wt.path).contains("\"decision\":\"deny\""))
+        #expect(try guardCheck("agy-session-mesh send --target-id parent --role main --message x", cwd: wt.path).contains("\"decision\":\"deny\""))
+        #expect(try guardCheck("agy-session-mesh send --target-id mf-victim02 --kind directive --message x", cwd: wt.path).contains("\"decision\":\"deny\""))
+        #expect(try guardCheck("agy-session-mesh send --target-id mf-victim02 --message x", cwd: wt.path).contains("\"decision\":\"deny\""))
+        #expect(try guardCheck("agy-session-mesh send --target-id parent --job-id mf-cli01 --kind question --message ok", cwd: wt.path) == "{\"decision\":\"allow\"}")
         #expect(try guardCheck("rm -f app.txt && cd \"\(wt.path)\"", cwd: repo.path).contains("\"decision\":\"deny\""))
     }
 }

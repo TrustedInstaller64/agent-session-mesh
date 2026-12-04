@@ -45,6 +45,42 @@ extension SessionMeshCLI {
         return false
     }
 
+    static func resolveOwningForkJob(
+        environment env: [String: String],
+        cwd: String,
+        runner: ForkFixRunner
+    ) -> ForkJobRecord? {
+        let envJobId = (env["AGY_SESSION_MESH_JOB_ID"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !envJobId.isEmpty {
+            return runner.store.get(jobId: envJobId)
+        }
+        let allJobs = runner.store.loadAll()
+        let cidCandidates = [
+            env["ANTIGRAVITY_CONVERSATION_ID"],
+            env["ANTIGRAVITY_PARENT_CONVERSATION_ID"],
+            env["ANTIGRAVITY_ROOT_CONVERSATION_ID"]
+        ]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        for cid in cidCandidates {
+            let matched = allJobs.filter {
+                $0.forkConversationId == cid || ($0.descendantConversationIds?.contains(cid) == true)
+            }
+            if matched.count == 1 { return matched[0] }
+            if matched.count > 1 { return nil }
+        }
+        if !cwd.isEmpty {
+            let resolvedCwd = HookHandlers.canonicalPath(cwd)
+            let byWorktree = allJobs.filter { job in
+                guard !job.state.isTerminal, !job.worktreePath.isEmpty else { return false }
+                let wt = HookHandlers.canonicalPath(job.worktreePath)
+                return !wt.isEmpty && (resolvedCwd == wt || resolvedCwd.hasPrefix(wt + "/"))
+            }
+            if byWorktree.count == 1 { return byWorktree[0] }
+        }
+        return nil
+    }
+
     static func runMerge(
         _ args: [String],
         environment env: [String: String] = ProcessInfo.processInfo.environment,

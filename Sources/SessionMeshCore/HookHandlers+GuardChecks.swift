@@ -32,8 +32,14 @@ extension HookHandlers {
     }
 
     static func checkForkCommandWriteGuard(input: HookInput, toolCall: HookToolCall, owningJob: ForkJobRecord?, forkJobsURL: URL) -> String? {
-        for inv in toolCall.commandInvocations where matchesForbiddenMeshCLICommand(expandTildeInCommand(inv.command)) {
-            return "[agy-session-mesh] Fork 隔离会话禁止通过命令行调用 agy-session-mesh (fork-fix|merge|archive|cancel|install|uninstall)；PR 合入、取消与归档由主分支统一裁决。"
+        for inv in toolCall.commandInvocations {
+            let expanded = expandTildeInCommand(inv.command)
+            if matchesForbiddenMeshCLICommand(expanded) {
+                return "[agy-session-mesh] Fork 隔离会话禁止通过命令行调用 agy-session-mesh (fork-fix|merge|archive|cancel|install|uninstall)；PR 合入、取消与归档由主分支统一裁决。"
+            }
+            if let sendDeny = checkForbiddenMeshSendCLICommand(expanded, owningJob: owningJob) {
+                return sendDeny
+            }
         }
         let scopes = resolveProtectedScopes(owningJob: owningJob, forkJobsURL: forkJobsURL)
         guard !scopes.isEmpty else { return nil }
@@ -180,79 +186,12 @@ extension HookHandlers {
         return pollKeywords.contains { lowerPrompt.contains($0) }
     }
 
-    private static func matchesForbiddenMeshCLICommand(_ cmd: String) -> Bool {
-        matchesRegex(
-            pattern: "(?:^|[;&|()\\s\"'/])agy-session-mesh(?:\"|')?\\s+(?:fork-fix|merge|archive|cancel|install|uninstall)\\b",
-            in: cmd
-        )
-    }
-
-    private static func containsShellWritePrimitive(_ cmd: String) -> Bool {
-        var stripped = cmd
-        for benign in ["2>&1", "1>&2", ">&2", "&>/dev/null", "2>/dev/null", "1>/dev/null", ">/dev/null", "2> /dev/null", "1> /dev/null", "> /dev/null", "->", "=>", ">=", "<="] {
-            stripped = stripped.replacingOccurrences(of: benign, with: " ")
-        }
-        if stripped.contains(">") { return true }
-        let patterns = [
-            "(?:^|[;&|()\\s])(?:sudo\\s+)?(?:rm|mv|cp|mkdir|rmdir|touch|truncate|dd|install|ln|chmod|chown|patch|tee|rsync)\\b",
-            "\\b(?:sed|perl|ruby)\\b[^\\n;|&]*\\s-[A-Za-z]*i\\b",
-            "\\bgit\\b(?:\\s+-\\S+(?:\\s+\\S+)?)*\\s+(?:checkout|switch|reset|clean|restore|commit|merge|rebase|cherry-pick|apply|am|stash|pull|push|tag)\\b",
-            "\\bgit\\b[^\\n;|&]*\\bbranch\\s+-[dDmM]\\b",
-            "\\b(?:python3?|node|ruby|perl|swift)\\b[^\\n]*\\b(?:write_text|write_bytes|writeFileSync|writeFile|appendFile|unlink|remove|rmtree|rmSync|rename|replace|open\\s*\\([^)]*['\"][wa+])",
-            "\\bmake\\s+install\\b"
-        ]
-        return patterns.contains { matchesRegex(pattern: $0, in: stripped) }
-    }
-
-    private static func extractCommandDirectories(from cmd: String, baseCwd: String?) -> [String] {
-        let patterns = [
-            "(?:^|[;&|()\\s])cd\\s+(?:\"([^\"]+)\"|'([^']+)'|([^\\s;&|()]+))",
-            "\\bgit\\s+-C\\s+(?:\"([^\"]+)\"|'([^']+)'|([^\\s;&|()]+))"
-        ]
-        var dirs: [String] = []
-        for pattern in patterns {
-            guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
-            let nsRange = NSRange(cmd.startIndex..<cmd.endIndex, in: cmd)
-            for match in regex.matches(in: cmd, range: nsRange) {
-                for g in 1..<match.numberOfRanges {
-                    if let r = Range(match.range(at: g), in: cmd) {
-                        let raw = String(cmd[r])
-                        if raw != "-", let resolved = HookInput.resolveCandidatePath(raw, baseCwd: baseCwd) {
-                            dirs.append(canonicalPath(resolved))
-                        }
-                        break
-                    }
-                }
-            }
-        }
-        return dirs
-    }
-
-    private static func pathAppearsInCommand(_ path: String, in cmd: String) -> Bool {
-        guard !path.isEmpty, path != "/" else { return false }
-        var searchStart = cmd.startIndex
-        while let range = cmd.range(of: path, range: searchStart..<cmd.endIndex) {
-            let afterIdx = range.upperBound
-            if afterIdx == cmd.endIndex { return true }
-            let nextChar = cmd[afterIdx]
-            if ["/", " ", "\t", "\n", "\"", "'", ";", "&", "|", ")"].contains(nextChar) {
-                return true
-            }
-            searchStart = afterIdx
-        }
-        return false
-    }
-
-    private static func expandTildeInCommand(_ cmd: String) -> String {
-        cmd.replacingOccurrences(of: "~/", with: AppPaths.homeDirectory.path + "/")
-    }
-
-    private static func isSameOrSubpath(_ candidate: String, of root: String) -> Bool {
+    static func isSameOrSubpath(_ candidate: String, of root: String) -> Bool {
         guard !root.isEmpty else { return false }
         return candidate == root || candidate.hasPrefix(root + "/")
     }
 
-    private static func matchesRegex(pattern: String, in text: String) -> Bool {
+    static func matchesRegex(pattern: String, in text: String) -> Bool {
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return false }
         let range = NSRange(text.startIndex..<text.endIndex, in: text)
         return regex.firstMatch(in: text, range: range) != nil

@@ -100,6 +100,13 @@ extension SessionMeshCLI {
             writeErr("缺少 --message")
             return 1
         }
+        let activeRunner = customRunner ?? ForkFixRunner()
+        let callerIsFork = isForkCaller(
+            environment: env,
+            cwd: cwd,
+            runner: activeRunner,
+            checkDefaultWorktreesRoot: customRunner == nil
+        )
         let hasDirectFlags = flags.values["kind"] != nil
             || flags.values["reply-to"] != nil
             || flags.values["delivery"] != nil
@@ -108,24 +115,64 @@ extension SessionMeshCLI {
             || flags.values["role"] != nil
         do {
             if hasDirectFlags && !monitorOnly {
-                let kind = flags.values["kind"].flatMap(DirectPipeMessageKind.init(rawValue:))
+                if let rawKind = flags.values["kind"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !rawKind.isEmpty,
+                   DirectPipeMessageKind(rawValue: rawKind.lowercased()) == nil {
+                    writeErr("非法的 --kind 参数：\(rawKind)")
+                    return 1
+                }
+                let kind = flags.values["kind"].flatMap { DirectPipeMessageKind(rawValue: $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) }
                 let delivery = flags.values["delivery"].flatMap(DirectPipeDelivery.init(rawValue:)) ?? .direct
                 let waitSec = flags.values["wait-reply"].flatMap(Int.init) ?? 0
                 let envJobId = env["AGY_SESSION_MESH_JOB_ID"]?.trimmingCharacters(in: .whitespacesAndNewlines)
                 let flagJobId = flags.values["job-id"]?.trimmingCharacters(in: .whitespacesAndNewlines)
-                if let envJobId, !envJobId.isEmpty,
-                   let flagJobId, !flagJobId.isEmpty,
-                   flagJobId.lowercased() != "parent",
-                   flagJobId != envJobId {
+                let trimmedTarget = targetId.trimmingCharacters(in: .whitespacesAndNewlines)
+
+                var effectiveCallerRole = flags.values["role"] ?? env["AGY_SESSION_MESH_ROLE"]
+                var effectiveCallerJobId = (envJobId?.isEmpty == false) ? envJobId : flagJobId
+
+                if callerIsFork {
+                    if let rawRole = flags.values["role"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !rawRole.isEmpty,
+                       rawRole.lowercased() != "fork" {
+                        writeErr("Fork 隔离会话禁止伪造 --role=\(rawRole)")
+                        return 1
+                    }
+                    if let k = kind, (k == .directive || k == .answer) {
+                        writeErr("Fork 隔离会话禁止发送 kind=\(k.rawValue) 冒充主分支")
+                        return 1
+                    }
+                    guard let boundJob = resolveOwningForkJob(environment: env, cwd: cwd, runner: activeRunner) else {
+                        writeErr("无法唯一确定当前 Fork 会话归属的任务记录，拒绝执行 send")
+                        return 1
+                    }
+                    if let flagJobId, !flagJobId.isEmpty, flagJobId.lowercased() != "parent", flagJobId != boundJob.jobId {
+                        writeErr("传入的 --job-id (\(flagJobId)) 与当前绑定任务 (\(boundJob.jobId)) 冲突")
+                        return 1
+                    }
+                    let parentCid = boundJob.parentConversationId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let isAllowedTarget = trimmedTarget.lowercased() == "parent"
+                        || trimmedTarget == boundJob.jobId
+                        || (!parentCid.isEmpty && trimmedTarget == parentCid)
+                    if !isAllowedTarget {
+                        writeErr("Fork 隔离会话禁止向跨任务或第三方目标 (\(trimmedTarget)) 发送消息")
+                        return 1
+                    }
+                    effectiveCallerRole = "fork"
+                    effectiveCallerJobId = boundJob.jobId
+                } else if let envJobId, !envJobId.isEmpty,
+                          let flagJobId, !flagJobId.isEmpty,
+                          flagJobId.lowercased() != "parent",
+                          flagJobId != envJobId {
                     writeErr("传入的 --job-id (\(flagJobId)) 与当前绑定任务 (\(envJobId)) 冲突")
                     return 1
                 }
-                let effectiveCallerJobId = (envJobId?.isEmpty == false) ? envJobId : flagJobId
-                let outcome = try (customRunner ?? ForkFixRunner()).sendPeerMessage(
-                    targetId: targetId,
+
+                let outcome = try activeRunner.sendPeerMessage(
+                    targetId: trimmedTarget,
                     message: msg,
                     callerCid: env["ANTIGRAVITY_CONVERSATION_ID"],
-                    callerRole: flags.values["role"] ?? env["AGY_SESSION_MESH_ROLE"],
+                    callerRole: effectiveCallerRole,
                     callerJobId: effectiveCallerJobId,
                     kind: kind,
                     replyTo: flags.values["reply-to"],
@@ -136,8 +183,7 @@ extension SessionMeshCLI {
                 printJSON(outcome)
                 return 0
             }
-            let activeRunner = customRunner ?? ForkFixRunner()
-            if isForkCaller(environment: env, cwd: cwd, runner: activeRunner, checkDefaultWorktreesRoot: customRunner == nil) {
+            if callerIsFork {
                 writeErr("Fork 隔离会话调用 send 必须指定 --target-id parent")
                 return 1
             }
