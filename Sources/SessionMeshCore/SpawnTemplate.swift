@@ -50,8 +50,9 @@ public enum SpawnTemplate {
         # 唯一允许写入的工作目录（隔离 Git Worktree）
         \(job.worktreePath)
 
-        # 验收与回报格式
-        请以简洁的简体中文总结（350 字以内）：完成的条目/需求、修改的文件路径、实际执行的验证命令与通过结果（若使用内置 `claude-verifier`，明确写出 `VERDICT: PASS`）。
+        # 验收与回报格式（固定必达流程）
+        1. **主动向主会话回复（固定 SOP · 严禁省略）**：每轮开发/排查与验证完成、输出最终总结结束当前回合之前，**必须**调用 `mesh_send_peer(targetId: "parent", jobId: "\(job.jobId)", kind: "sync", delivery: "direct", message: "<本轮完成结果精炼摘要>")` 主动向主会话回复（严禁只输出本地文字总结而不主动回报主会话）。
+        2. **总结规范**：请以简洁的简体中文总结（350 字以内）：完成的条目/需求、修改的文件路径、实际执行的验证命令与通过结果（若使用内置 `claude-verifier`，明确写出 `VERDICT: PASS`）。
         """
     }
 
@@ -124,9 +125,11 @@ public enum SpawnTemplate {
         blockingItems: [ReviewFindingItem],
         reviewSummary: String,
         clusterMode: ForkClusterMode = .single,
-        skipExternalReview: Bool? = nil
+        skipExternalReview: Bool? = nil,
+        jobId: String? = nil
     ) -> String {
         let usesBuiltIn = skipExternalReview ?? clusterMode.usesBuiltInVerifier
+        let resolvedJobId = (jobId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false) ? jobId! : "<jobId>"
         let gateName = usesBuiltIn
             ? "内置强验收门禁（\(clusterMode.rawValue) · claude-verifier）"
             : "自动二次复审（code-reviewer · 模式：\(clusterMode.displayBadge)）"
@@ -150,6 +153,8 @@ public enum SpawnTemplate {
         \(list)
 
         \(closingRule)
+
+        【固定主动回复 SOP（严禁省略）】：本轮修复与验证完成、输出最终总结结束当前回合之前，**必须**调用 `mesh_send_peer(targetId: "parent", jobId: "\(resolvedJobId)", kind: "sync", delivery: "direct", message: "<本轮完成结果精炼摘要>")` 主动向主会话回复（严禁只输出本地文字总结而不主动回报主会话）。
         """
     }
 }

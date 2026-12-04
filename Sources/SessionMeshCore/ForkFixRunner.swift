@@ -182,7 +182,7 @@ public final class ForkFixRunner {
                         blockingItems: pendingBlocking,
                         reviewSummary: lastReviewSummary,
                         clusterMode: job.effectiveClusterMode,
-                        skipExternalReview: job.shouldSkipExternalReview
+                        skipExternalReview: job.shouldSkipExternalReview, jobId: job.jobId
                     )
 
                 let fixRes = runFixTurn(job: job, prompt: prompt)

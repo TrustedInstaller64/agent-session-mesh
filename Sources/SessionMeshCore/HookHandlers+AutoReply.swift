@@ -50,9 +50,6 @@ extension HookHandlers {
               parentCid != sessionId else {
             return nil
         }
-        guard !hasLiveExternalWorker(job: job) else {
-            return nil
-        }
         guard let transcriptURL,
               let extracted = extractLatestTurnSubstantiveReply(from: transcriptURL) else {
             return nil
@@ -103,6 +100,10 @@ extension HookHandlers {
             return nil
         }
 
+        let externalReviewPending = hasLiveExternalWorker(job: job)
+        let stageHeader = "[阶段完成回执：Fork 本轮实现与自测已完成，正由外部编排器执行自动复审]"
+        let finalContent = externalReviewPending ? "\(stageHeader)\n\(body)" : body
+
         var autoMsg = DirectPipeMessage(
             jobId: job.jobId,
             fromCid: sessionId,
@@ -111,8 +112,9 @@ extension HookHandlers {
             kind: .sync,
             delivery: .direct,
             replyTo: extracted.inboundMsgId,
-            content: body,
-            createdAt: now
+            content: finalContent,
+            createdAt: now,
+            isTerminalReport: false
         )
         let resolvedConfig = endpointConfig ?? ConversationAPI.EndpointConfig.resolve()
         let sentLS = ConversationAPI.deliverDirectPipeMessage(

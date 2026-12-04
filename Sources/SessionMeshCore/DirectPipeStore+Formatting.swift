@@ -28,7 +28,7 @@ extension DirectPipeStore {
             } else if msg.fromRole == "fork" && msg.kind == .sync && (msg.isTerminalReport == true || hasTerminalReportHeader(msg.content)) {
                 guidance = "[Fork 结案结果报告已送达，请立即按报告指引核验合入或处理阻塞]"
             } else if msg.fromRole == "main" || msg.fromRole == "ui" {
-                guidance = "[来自主分支实时直达消息，请在当前隔离 Worktree 中立即按此调整或继续执行]"
+                guidance = "[来自主分支实时直达消息（jobId=\(msg.jobId), msgId=\(msg.msgId)）：请在当前隔离 Worktree 中立即执行；【固定流程】本轮执行完毕结束前，必须调用 mesh_send_peer(targetId: \"parent\", jobId: \"\(msg.jobId)\", kind: \"sync\", delivery: \"direct\", replyTo: \"\(msg.msgId)\", message: \"<精炼结果摘要>\") 主动向主会话回复！]"
             } else {
                 guidance = "[来自 Session Mesh 实时直达管道消息]"
             }

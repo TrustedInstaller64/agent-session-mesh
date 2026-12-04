@@ -197,34 +197,32 @@ struct ForkAutoReplyAndWorkingMainTests {
         #expect(HookHandlers.handle(cancelStop, now: t0, environment: [:], rosterURL: rosterURL, forkJobsURL: jobsURL, pipesDirURL: pipesDir, logURL: logURL, endpointConfig: endpoint, extraSessions: { [] }) == "{}")
         #expect(runner.pipeStore.loadMailbox(for: "main-parent-ar2").isEmpty)
 
-        // 1b. 存活外部 workerPid (kill(pid,0)==0 && state.isActive) 时礼让外部编排器不抢发
+        // 1b. 存活外部 workerPid (kill(pid,0)==0 && state.isActive) 时：全场景保底写死不跳过，自动附阶段完成回执前缀且 isTerminalReport == false
         _ = try store.update(jobId: "mf-ar2-01") {
             $0.state = .fixing
             $0.workerPid = ProcessInfo.processInfo.processIdentifier
         }
         let topStop = HookInput(event: .stop, conversationId: "fork-top-ar2", transcriptPath: transcriptURL.path, cwd: wt.path, terminationReason: "NO_TOOL_CALL")
         #expect(HookHandlers.handle(topStop, now: t0, environment: [:], rosterURL: rosterURL, forkJobsURL: jobsURL, pipesDirURL: pipesDir, logURL: logURL, endpointConfig: endpoint, extraSessions: { [] }) == "{}")
-        #expect(runner.pipeStore.loadMailbox(for: "main-parent-ar2").isEmpty)
 
-        // 1c. 恢复为终态 .failed（或 workerPid 已退出），触发顶层 Fork Stop -> 自动过滤退场短句并主动推送主会话
+        let mboxAfterStage = runner.pipeStore.loadMailbox(for: "main-parent-ar2")
+        #expect(mboxAfterStage.count == 1)
+        #expect(mboxAfterStage[0].kind == .sync && mboxAfterStage[0].delivery == .direct)
+        #expect(mboxAfterStage[0].isTerminalReport == false)
+        #expect(mboxAfterStage[0].replyTo == mainSend.msgId)
+        #expect(mboxAfterStage[0].deliveredViaLS && mboxAfterStage[0].deliveredViaHookAt == nil)
+        #expect(mboxAfterStage[0].content.hasPrefix("[阶段完成回执：Fork 本轮实现与自测已完成，正由外部编排器执行自动复审]"))
+        #expect(mboxAfterStage[0].content.contains("最大 Swift 文件 292 行"))
+        #expect(!mboxAfterStage[0].content.contains("无需沉淀"))
+        let updatedAfterStage = try #require(store.get(jobId: "mf-ar2-01"))
+        #expect(updatedAfterStage.lastAutoReplySignature?.hasPrefix("auto:") == true)
+        #expect(updatedAfterStage.fixSummary.contains("最大 Swift 文件 292 行"))
+
+        // 2. 即使随后外部 workerPid 退出且状态转为 .failed，同一轮二次重复触发 Stop Hook 仍严格幂等不重复双发
         _ = try store.update(jobId: "mf-ar2-01") {
             $0.state = .failed
             $0.workerPid = nil
         }
-        #expect(HookHandlers.handle(topStop, now: t0.addingTimeInterval(1), environment: [:], rosterURL: rosterURL, forkJobsURL: jobsURL, pipesDirURL: pipesDir, logURL: logURL, endpointConfig: endpoint, extraSessions: { [] }) == "{}")
-
-        let mboxAfterR1 = runner.pipeStore.loadMailbox(for: "main-parent-ar2")
-        #expect(mboxAfterR1.count == 1)
-        #expect(mboxAfterR1[0].kind == .sync && mboxAfterR1[0].delivery == .direct)
-        #expect(mboxAfterR1[0].replyTo == mainSend.msgId)
-        #expect(mboxAfterR1[0].deliveredViaLS && mboxAfterR1[0].deliveredViaHookAt == nil)
-        #expect(mboxAfterR1[0].content.contains("最大 Swift 文件 292 行"))
-        #expect(!mboxAfterR1[0].content.contains("无需沉淀"))
-        let updatedAfterR1 = try #require(store.get(jobId: "mf-ar2-01"))
-        #expect(updatedAfterR1.lastAutoReplySignature?.hasPrefix("auto:") == true)
-        #expect(updatedAfterR1.fixSummary.contains("最大 Swift 文件 292 行"))
-
-        // 2. 二次重复触发 Stop Hook -> lastAutoReplySignature 命中，严格幂等不重复双发
         #expect(HookHandlers.handle(topStop, now: t0.addingTimeInterval(2), environment: [:], rosterURL: rosterURL, forkJobsURL: jobsURL, pipesDirURL: pipesDir, logURL: logURL, endpointConfig: endpoint, extraSessions: { [] }) == "{}")
         #expect(runner.pipeStore.loadMailbox(for: "main-parent-ar2").count == 1)
 
@@ -274,7 +272,18 @@ struct ForkAutoReplyAndWorkingMainTests {
         let mboxAfterR3 = runner.pipeStore.loadMailbox(for: "main-parent-ar2")
         #expect(mboxAfterR3.count == 3)
         #expect(mboxAfterR3.last?.replyTo == mainSendR3.msgId)
+        #expect(mboxAfterR3.last?.isTerminalReport == false)
         #expect(mboxAfterR3.last?.content == "Extension Token Usage Tracking Accuracy 修复已完成并通过 6/6 单测。")
+
+        // 5. 验证出厂 Prompt、重试模板与主→Fork 实时管道尾注写死强制主动回复 SOP
+        let spawnPrompt = SpawnTemplate.buildForkFixPrompt(job: job, parentDigest: nil)
+        #expect(spawnPrompt.contains("mesh_send_peer(targetId: \"parent\", jobId: \"mf-ar2-01\", kind: \"sync\", delivery: \"direct\""))
+        let retryPrompt = SpawnTemplate.buildRetryPrompt(round: 2, blockingItems: [], reviewSummary: "待修", clusterMode: .single, jobId: "mf-ar2-01")
+        #expect(retryPrompt.contains("mesh_send_peer(targetId: \"parent\", jobId: \"mf-ar2-01\", kind: \"sync\", delivery: \"direct\""))
+        let formattedInbound = DirectPipeStore.formatHookInjection([
+            DirectPipeMessage(msgId: "mp-dir-check", jobId: "mf-ar2-01", fromCid: "main-parent-ar2", toCid: "fork-top-ar2", fromRole: "main", kind: .directive, content: "执行核查")
+        ])
+        #expect(formattedInbound.contains("【固定流程】本轮执行完毕结束前，必须调用 mesh_send_peer(targetId: \"parent\", jobId: \"mf-ar2-01\", kind: \"sync\", delivery: \"direct\", replyTo: \"mp-dir-check\""))
     }
 
     @Test func ar3WorkingMainSessionZeroDuplicateWhenInTranscriptAnd3sFallbackOnPreInvocationAndStop() throws {
@@ -385,5 +394,11 @@ struct ForkAutoReplyAndWorkingMainTests {
             let lineCount = content.components(separatedBy: "\n").count - (content.hasSuffix("\n") ? 1 : 0)
             #expect(lineCount < 300, "源文件 \(fileURL.lastPathComponent) 行数为 \(lineCount)，超出 < 300 行红线")
         }
+
+        // (E) 守护 PluginAssets 与 rules/AGENTS.md、skills/session-mesh/SKILL.md 三处逐字节同步
+        let repoRules = try String(contentsOf: repoRoot.appendingPathComponent("rules/AGENTS.md"), encoding: .utf8)
+        let repoSkill = try String(contentsOf: repoRoot.appendingPathComponent("skills/session-mesh/SKILL.md"), encoding: .utf8)
+        #expect(repoRules == PluginAssets.rulesAgentsMarkdown)
+        #expect(repoSkill == PluginAssets.skillMarkdown)
     }
 }

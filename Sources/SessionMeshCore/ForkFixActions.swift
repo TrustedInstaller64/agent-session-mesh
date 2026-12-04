@@ -99,7 +99,8 @@ extension ForkFixRunner {
                     blockingItems: pendingBlocking,
                     reviewSummary: reviewOutcome.summary,
                     clusterMode: job.effectiveClusterMode,
-                    skipExternalReview: job.shouldSkipExternalReview
+                    skipExternalReview: job.shouldSkipExternalReview,
+                    jobId: job.jobId
                 )
                 let retryMsg = DirectPipeMessage(
                     jobId: job.jobId,
