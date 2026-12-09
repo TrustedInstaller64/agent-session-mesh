@@ -3,18 +3,18 @@
 import PackageDescription
 
 let package = Package(
-    name: "session-mesh",
+    name: "agy-session-mesh",
     platforms: [
         .macOS(.v26)
     ],
     products: [
         .library(name: "SessionMeshCore", targets: ["SessionMeshCore"]),
-        .executable(name: "session-mesh", targets: ["session-mesh"])
+        .executable(name: "agy-session-mesh", targets: ["agy-session-mesh"])
     ],
     targets: [
         .target(name: "SessionMeshCore"),
         .executableTarget(
-            name: "session-mesh",
+            name: "agy-session-mesh",
             dependencies: ["SessionMeshCore"]
         ),
         .testTarget(

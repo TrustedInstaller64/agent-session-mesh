@@ -1,254 +1,191 @@
 import Foundation
 
-final class Installer {
-    private let settingsStore: SettingsStore
-    private let fileManager: FileManager
-    private let binarySource: URL
-    private let binaryDestination: URL
-    private let skillSource: URL
-    private let scope: InstallScope
-    private let projectRoot: URL
+public enum InstallMode: Equatable {
+    case apply
+    case dryRun
+    case check
+}
 
-    static var defaultBinarySource: URL {
+public enum InstallScope: String, CaseIterable, Equatable {
+    case user
+    case project
+}
+
+public struct InstallPlan: Equatable {
+    public let scope: InstallScope
+    public let pluginDirectory: URL
+    public let runtimeBinaryURL: URL
+    public let pluginBinaryURL: URL
+    public let isInstalled: Bool
+    public let notes: [String]
+}
+
+public final class Installer {
+    public let scope: InstallScope
+    public let projectRoot: URL
+    public let binarySource: URL
+    public let runtimeBinaryURL: URL
+    public let pluginDirectory: URL
+    public let backupRoot: URL
+    public let fileManager: FileManager
+
+    public static var defaultBinarySource: URL {
         Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0])
     }
 
-    static var defaultSkillSource: URL {
-        URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-            .appendingPathComponent("skills/session-mesh/SKILL.md")
-    }
-
-    static var defaultSkillDirectory: URL {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".claude/skills/session-mesh", isDirectory: true)
-    }
-
-    init(
-        settingsStore: SettingsStore? = nil,
-        scope: InstallScope = .project,
+    public init(
+        scope: InstallScope = .user,
         projectRoot: URL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath),
         binarySource: URL = Installer.defaultBinarySource,
-        binaryDestination: URL = AppPaths.binDirectory.appendingPathComponent("session-mesh"),
-        skillSource: URL = Installer.defaultSkillSource,
+        runtimeBinaryURL: URL = AppPaths.installedBinaryURL,
+        pluginDirectory: URL? = nil,
+        backupRoot: URL = AppPaths.backupDirectory,
         fileManager: FileManager = .default
     ) {
         self.scope = scope
         self.projectRoot = projectRoot
-        self.settingsStore = settingsStore ?? Self.makeSettingsStore(scope: scope, projectRoot: projectRoot)
-        self.fileManager = fileManager
         self.binarySource = binarySource
-        self.binaryDestination = binaryDestination
-        self.skillSource = skillSource
-    }
-
-    private static func makeSettingsStore(scope: InstallScope, projectRoot: URL) -> SettingsStore {
-        let backupDirectory = AppPaths.runtimeRoot.appendingPathComponent("backup", isDirectory: true)
-        switch scope {
-        case .project:
-            return SettingsStore(
-                settingsURL: projectRoot.appendingPathComponent(".claude/settings.local.json"),
-                backupDirectory: backupDirectory,
-                backupNamePrefix: "settings.local"
-            )
-        case .user:
-            return SettingsStore(
-                settingsURL: FileManager.default.homeDirectoryForCurrentUser
-                    .appendingPathComponent(".claude/settings.json"),
-                backupDirectory: backupDirectory,
-                backupNamePrefix: "settings"
-            )
-        }
-    }
-
-    private var skillDestination: URL {
-        switch scope {
-        case .project:
-            return projectRoot.appendingPathComponent(".claude/skills/session-mesh/SKILL.md")
-        case .user:
-            return Installer.defaultSkillDirectory.appendingPathComponent("SKILL.md")
-        }
-    }
-
-    // MARK: - Installing
-
-    func install(mode: InstallMode) throws -> InstallPlan {
-        let changes = meshSettingsChanges()
-        var plan = InstallPlan(
-            mode: mode,
-            scope: scope,
-            projectRoot: scope == .project ? projectRoot : nil,
-            settingsURL: settingsStore.settingsURL,
-            settingsBackupURL: nil,
-            binarySource: binarySource,
-            binaryDestination: binaryDestination,
-            skillSource: fileManager.fileExists(atPath: skillSource.path) ? skillSource : nil,
-            skillDestination: skillDestination,
-            settingsChanges: changes,
-            notes: []
+        self.runtimeBinaryURL = runtimeBinaryURL
+        self.pluginDirectory = pluginDirectory ?? (
+            scope == .user
+                ? AppPaths.userPluginDirectory
+                : AppPaths.projectPluginDirectory(for: projectRoot)
         )
-        guard !mode.isReadOnly else {
-            plan.notes = inspectInstallState()
-            return plan
-        }
-        // 先校验 settings 与合并结果，避免复制完二进制/skill 后才发现配置损坏
-        _ = try settingsStore.mergedSettings(adding: changes)
-        try installBinary()
-        try installSkill()
-        if !fileManager.fileExists(atPath: skillSource.path) {
-            plan.notes.append("skill source missing: skill not installed")
-        }
-        let backupURL = try settingsStore.apply(changes: changes, mode: mode)
-        plan.settingsBackupURL = backupURL
-        plan.notes.append("settings backup: \(backupURL?.path ?? "none")")
-        return plan
+        self.backupRoot = backupRoot
+        self.fileManager = fileManager
     }
 
-    func check() throws -> InstallPlan {
-        try install(mode: .check)
-    }
-
-    // MARK: - Uninstalling
-
-    func uninstall(mode: InstallMode) throws -> InstallPlan {
-        var plan = InstallPlan(
-            mode: mode,
-            scope: scope,
-            projectRoot: scope == .project ? projectRoot : nil,
-            settingsURL: settingsStore.settingsURL,
-            settingsBackupURL: nil,
-            binarySource: binarySource,
-            binaryDestination: binaryDestination,
-            skillSource: nil,
-            skillDestination: skillDestination,
-            settingsChanges: [],
-            notes: []
-        )
-        guard !mode.isReadOnly else {
-            plan.notes = inspectUninstallState()
-            return plan
-        }
-        let backupURL = try settingsStore.applyRemoval(
-            matchingBinaryPath: ownershipMarker,
-            mode: mode
-        )
-        // 二进制是所有 scope 共用的，卸载一个项目不能删掉其他项目的 hook 目标
-        try removeSkillIfOwned()
-        plan.settingsBackupURL = backupURL
-        plan.notes.append("settings backup: \(backupURL?.path ?? "none")")
-        plan.notes.append("binary kept: shared path; remove manually if unused")
-        return plan
-    }
-
-    // MARK: - Helpers
-
-    private var ownershipMarker: String {
-        binaryDestination.path
-    }
-
-    private func meshSettingsChanges() -> [SettingsChange] {
-        let binary = binaryDestination.path
-        return [
-            SettingsChange(hookEvent: "SessionStart", command: "\(binary) hook-start"),
-            SettingsChange(hookEvent: "UserPromptSubmit", command: "\(binary) hook-prompt"),
-            SettingsChange(hookEvent: "Stop", command: "\(binary) hook-stop"),
-            SettingsChange(hookEvent: "SessionEnd", command: "\(binary) hook-end"),
-            SettingsChange(
-                hookEvent: "PreToolUse",
-                matcher: "CreateSession|CreateSessions",
-                command: "\(binary) hook-guard"
+    public func install(mode: InstallMode) throws -> InstallPlan {
+        let pluginBin = pluginDirectory.appendingPathComponent("bin/agy-session-mesh")
+        let installedNow = checkInstalled(pluginBinaryURL: pluginBin)
+        if mode == .check {
+            return InstallPlan(
+                scope: scope,
+                pluginDirectory: pluginDirectory,
+                runtimeBinaryURL: runtimeBinaryURL,
+                pluginBinaryURL: pluginBin,
+                isInstalled: installedNow,
+                notes: [installedNow ? "status: installed" : "status: incomplete or not installed"]
             )
-        ]
-    }
+        }
+        if mode == .dryRun {
+            return InstallPlan(
+                scope: scope,
+                pluginDirectory: pluginDirectory,
+                runtimeBinaryURL: runtimeBinaryURL,
+                pluginBinaryURL: pluginBin,
+                isInstalled: installedNow,
+                notes: [
+                    "dry-run: will install runtime binary -> \(runtimeBinaryURL.path)",
+                    "dry-run: will populate Antigravity plugin -> \(pluginDirectory.path)"
+                ]
+            )
+        }
 
-    private func inspectInstallState() -> [String] {
+        try AppPaths.ensureRuntimeDirectories()
         var notes: [String] = []
-        notes.append(
-            "binary destination: \(binaryDestination.path) "
-                + "(\(fileManager.fileExists(atPath: binaryDestination.path) ? "present" : "missing"))"
-        )
-        notes.append(
-            "skill destination: \(skillDestination.path) "
-                + "(\(fileManager.fileExists(atPath: skillDestination.path) ? "present" : "missing"))"
-        )
-        notes.append(
-            "skill source: \(skillSource.path) "
-                + "(\(fileManager.fileExists(atPath: skillSource.path) ? "present" : "missing"))"
-        )
-        let events = (try? settingsStore.hookEventsContaining(binaryPath: ownershipMarker)) ?? []
-        notes.append("mesh hook events: \(events.isEmpty ? "none" : events.joined(separator: ", "))")
-        return notes
-    }
-
-    private func inspectUninstallState() -> [String] {
-        var notes: [String] = []
-        notes.append(
-            "binary: kept (shared path; \(fileManager.fileExists(atPath: binaryDestination.path) ? "present" : "absent"))"
-        )
-        notes.append(
-            "skill: \(fileManager.fileExists(atPath: skillDestination.path) ? "would remove" : "absent")"
-        )
-        let events = (try? settingsStore.hookEventsContaining(binaryPath: ownershipMarker)) ?? []
-        notes.append("mesh hook events: \(events.isEmpty ? "none" : events.joined(separator: ", "))")
-        return notes
-    }
-
-    private func installBinary() throws {
-        try fileManager.createDirectory(
-            at: binaryDestination.deletingLastPathComponent(),
-            withIntermediateDirectories: true,
-            attributes: [.posixPermissions: 0o700]
-        )
-        // 已安装的二进制再 install 时源即目标，跳过复制避免自删
-        if binarySource.standardizedFileURL.path == binaryDestination.standardizedFileURL.path {
-            try fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binaryDestination.path)
-            return
+        if let backupPath = try backupExistingPluginIfNeeded() {
+            notes.append("backup: \(backupPath)")
         }
-        let temporary = binaryDestination.deletingLastPathComponent()
-            .appendingPathComponent(".session-mesh.tmp-\(UUID().uuidString)")
-        defer { try? fileManager.removeItem(at: temporary) }
-        try fileManager.copyItem(at: binarySource, to: temporary)
-        try fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: temporary.path)
-        try replaceOrMove(temporary, to: binaryDestination)
+
+        try installBinaryIfDistinct(from: binarySource, to: runtimeBinaryURL)
+        try installBinaryIfDistinct(from: binarySource, to: pluginBin)
+        try writePluginBundle(to: pluginDirectory)
+        notes.append("status: installed successfully")
+        return InstallPlan(
+            scope: scope,
+            pluginDirectory: pluginDirectory,
+            runtimeBinaryURL: runtimeBinaryURL,
+            pluginBinaryURL: pluginBin,
+            isInstalled: true,
+            notes: notes
+        )
     }
 
-    private func installSkill() throws {
-        guard fileManager.fileExists(atPath: skillSource.path) else { return }
-        let directory = skillDestination.deletingLastPathComponent()
+    public func uninstall(mode: InstallMode) throws -> InstallPlan {
+        let pluginBin = pluginDirectory.appendingPathComponent("bin/agy-session-mesh")
+        let exists = fileManager.fileExists(atPath: pluginDirectory.path)
+        if mode == .check || mode == .dryRun {
+            return InstallPlan(
+                scope: scope,
+                pluginDirectory: pluginDirectory,
+                runtimeBinaryURL: runtimeBinaryURL,
+                pluginBinaryURL: pluginBin,
+                isInstalled: exists,
+                notes: [exists ? "target exists and will be removed" : "target does not exist"]
+            )
+        }
+        var notes: [String] = []
+        if exists {
+            if let backupPath = try backupExistingPluginIfNeeded() {
+                notes.append("backup: \(backupPath)")
+            }
+            try fileManager.removeItem(at: pluginDirectory)
+            notes.append("removed plugin directory: \(pluginDirectory.path)")
+        } else {
+            notes.append("plugin directory already absent")
+        }
+        return InstallPlan(
+            scope: scope,
+            pluginDirectory: pluginDirectory,
+            runtimeBinaryURL: runtimeBinaryURL,
+            pluginBinaryURL: pluginBin,
+            isInstalled: false,
+            notes: notes
+        )
+    }
+
+    public func writePluginBundle(to directory: URL) throws {
         try fileManager.createDirectory(
             at: directory,
             withIntermediateDirectories: true,
-            attributes: [.posixPermissions: 0o700]
+            attributes: [.posixPermissions: 0o755]
         )
-        let temporary = directory.appendingPathComponent(".SKILL.md.tmp-\(UUID().uuidString)")
-        defer { try? fileManager.removeItem(at: temporary) }
-        try fileManager.copyItem(at: skillSource, to: temporary)
-        try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: temporary.path)
-        try replaceOrMove(temporary, to: skillDestination)
+        let files: [(String, String)] = [
+            ("plugin.json", PluginAssets.pluginJSON),
+            ("hooks.json", PluginAssets.hooksJSON),
+            ("mcp_config.json", PluginAssets.mcpConfigJSON),
+            ("assets/logo.svg", PluginAssets.logoSVG),
+            ("rules/AGENTS.md", PluginAssets.rulesAgentsMarkdown),
+            ("skills/session-mesh/SKILL.md", PluginAssets.skillMarkdown)
+        ]
+        for (rel, content) in files {
+            let dst = directory.appendingPathComponent(rel)
+            try AtomicFile.write(Data(content.utf8), to: dst, filePermissions: 0o644, directoryPermissions: 0o755)
+        }
     }
 
-    // 并发 install 时目标可能在检查后才出现，失败后重试一次替换
-    private func replaceOrMove(_ temporary: URL, to destination: URL) throws {
-        if fileManager.fileExists(atPath: destination.path) {
-            _ = try fileManager.replaceItemAt(destination, withItemAt: temporary)
+    private func installBinaryIfDistinct(from source: URL, to destination: URL) throws {
+        let resolvedSrc = source.resolvingSymlinksInPath().path
+        let resolvedDst = destination.resolvingSymlinksInPath().path
+        guard resolvedSrc != resolvedDst else {
+            try? fileManager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: destination.path)
             return
         }
-        do {
-            try fileManager.moveItem(at: temporary, to: destination)
-        } catch {
-            guard fileManager.fileExists(atPath: destination.path) else {
-                throw error
-            }
-            _ = try fileManager.replaceItemAt(destination, withItemAt: temporary)
-        }
+        try AtomicFile.copyAtomically(from: source, to: destination, filePermissions: 0o755, directoryPermissions: 0o755)
     }
 
-    private func removeSkillIfOwned() throws {
-        guard fileManager.fileExists(atPath: skillDestination.path) else { return }
-        let directory = skillDestination.deletingLastPathComponent()
-        try fileManager.removeItem(at: skillDestination)
-        let remaining = (try? fileManager.contentsOfDirectory(atPath: directory.path)) ?? []
-        if remaining.isEmpty {
-            try? fileManager.removeItem(at: directory)
-        }
+    private func backupExistingPluginIfNeeded() throws -> String? {
+        guard fileManager.fileExists(atPath: pluginDirectory.path) else { return nil }
+        let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
+        let dest = backupRoot.appendingPathComponent("plugin-\(stamp)", isDirectory: true)
+        try fileManager.createDirectory(at: backupRoot, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try fileManager.copyItem(at: pluginDirectory, to: dest)
+        return dest.path
+    }
+
+    private func checkInstalled(pluginBinaryURL: URL) -> Bool {
+        let required = [
+            runtimeBinaryURL,
+            pluginBinaryURL,
+            pluginDirectory.appendingPathComponent("plugin.json"),
+            pluginDirectory.appendingPathComponent("hooks.json"),
+            pluginDirectory.appendingPathComponent("mcp_config.json"),
+            pluginDirectory.appendingPathComponent("rules/AGENTS.md"),
+            pluginDirectory.appendingPathComponent("skills/session-mesh/SKILL.md")
+        ]
+        return required.allSatisfy { fileManager.fileExists(atPath: $0.path) }
+            && fileManager.isExecutableFile(atPath: runtimeBinaryURL.path)
+            && fileManager.isExecutableFile(atPath: pluginBinaryURL.path)
     }
 }

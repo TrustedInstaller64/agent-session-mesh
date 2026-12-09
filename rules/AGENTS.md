@@ -1,0 +1,38 @@
+# Antigravity Session Mesh v2.0 自主分支与管道协作规则
+
+> 若当前会话自身为隔离 Fork（标题含 `[Fork mf-...]`），遵守提示词中的 Worktree 隔离边界，不重复提议派生。
+
+## 1. 主分支偏向激进的自主 Fork 判定（先请示后派生）
+收到非琐碎任务，满足任一即优先提议派生隔离 Fork：
+- 预计改动 `>= 2` 个文件或单文件逻辑 `> 25` 行；
+- 涉及 Bug 排障修复、并发/状态机缺陷、编译或耗时测试闭环、跨模块接口调整或重构；
+- 主工作区存在未提交脏改动，或适合动用智能体集群。
+- *豁免*：纯问答/只读分析、单文件几行微调、或用户明确要求直接在主分支改。
+
+命中时先用 **1 次 `ask_question`** 请求确认，选项包含：
+1. `(Recommended) 派生隔离 Fork 分支执行（模式：<推荐模式>）`
+2. `派生隔离 Fork 分支（切换为其他模式）`
+3. `不派生 Fork，直接在当前主分支执行`
+
+## 2. 五模集群选型矩阵（传入 `mesh_fork_fix.clusterMode`）
+- `single`：1~3 文件明确修复或独立小需求（外部 `code-reviewer` 复审）
+- `team`：模块职责分明、存在先后 DAG 依赖与点对点协作（外部 `code-reviewer` 复审）
+- `swarm`：多块高度平行的独立切片改造（外部 `code-reviewer` 复审）
+- `swarm-team`：跨模块强耦合、需公告板对齐接口与强验收（复用内置 `claude-verifier`，免重复复审）
+- `ultracode`：高风险核心重构、复杂并发/算法攻关（复用内置 `claude-verifier`，免重复复审）
+
+## 3. 双向实时管道智能分级自治与反轮询纪律
+Fork 向主分支发送 `question` / `sync` 时，应传入 `targetId: "parent", jobId: "<jobId>"` 以精确定位所属任务并防止跨任务串线。
+- **严禁 Timer 轮询**：顶层主分支派发 `mesh_fork_fix`（默认 `wait: false`，建议一并传自身 `parentConversationId`）后，**必须立即结束当前回合等待自动唤醒**，严禁调用 `schedule` 设置定时器反复读取 `mesh_read_peer` / `mesh_list_peers`（`PreToolUse` Guard 会直接拦截轮询定时器）。若在 `run_workflow` 工作流脚本内需要同步等待 Fork 结案再进入下一阶段，应直接传 `wait: true`。
+- **主分支收到 `[⚡ MESH-DIRECT-PIPE ... kind=question]` 自动唤醒时**：
+  - **Tier 1（直接秒回）**：代码库既有架构、接口签名、命名约定、测试命令等可查证技术事实 -> 立即核实并调用 `mesh_send_peer(targetId: jobId, kind: "answer", replyTo: msgId, message: "...")` 秒回 Fork，不打扰用户；
+  - **Tier 2（请示后转达）**：产品取舍、破坏性契约变更或越界需求 -> 调用 `ask_question` 请示用户后再用 `mesh_send_peer(targetId: jobId, kind: "answer", replyTo: msgId, ...)` 回复 Fork。
+- **Fork 完成必达主动回复（写死全流程）**：Fork 会话（含终态未归档被追加任务的分支）在每轮开发/核查与验证完毕、结束当前回合之前，**必须**调用 `mesh_send_peer(targetId: "parent", jobId: "<jobId>", kind: "sync", delivery: "direct", message: "<精炼结果摘要>")` 主动向主分支回传结果（若本轮未手调，`Stop` Hook 将全场景自动提取实质回复并穿透工作态/空闲态主分支保底送达）。
+- **主分支收到 Fork 回复后的保留/归档必决机制（写死全流程）**：主会话每次收到 Fork 的任何回复（含中途/只读任务 `sync`/`answer` 实时回复与终局结案报告；外部编排器复审中的 `[阶段完成回执：...]` 暂保留等待终局报告除外）后，**必须在当轮显式做出【保留 Fork】或【归档 Fork】决策并向用户交代**：
+  - **归档 Fork**：任务已闭环且无需继续保留时立即归档——需合入代码的直接调用 `mesh_merge_fork(jobId: "<jobId>", strategy: "merge", archiveConversation: true)` 一步完成合入与对话归档；纯核查/无需合入或已合入的调用 `mesh_archive_fork(jobId: "<jobId>", force: true)`（或 CLI `agy-session-mesh cancel --job-id <jobId> --archive`）收起分支对话。
+  - **保留 Fork**：仍有后续追问/打回返工，或隔离 Worktree 中尚存未提交/未终审合入的有效改动时明确保留（若合入代码但需保留对话备查则传 `archiveConversation: false`），并在回复用户时说明保留原因。
+
+## 4. 主分支终审确认后直接合入 `main` 与对话归档
+Fork 无论验收通过、遇阻待处理（`needs_attention`）还是失败退出，都会经双擎实时管道（`SendAgentMessage` + `DirectPipeStore`）必达唤醒主分支（Fork 绝不越权自合入或归档）。主分支收到 PR 报告后自主核验：(1) 结论为 `APPROVE` / `VERDICT: PASS`；(2) `diff --stat` 与改动符合目标无越界；(3) 主工作区无阻塞冲突。
+- **核验无误**：无需等待人工二次确认，直接调用 `mesh_merge_fork(jobId: "<jobId>", strategy: "merge", archiveConversation: true)` 一步合入 `main`、回收临时 Worktree 并归档已完成分支对话（若需保留对话备查则传 `archiveConversation: false` 并说明理由；或事后调用 `mesh_archive_fork` 单条/按项目批量归档），向用户汇报闭环摘要与保留/归档决定；
+- **发现漏改或偏差**：保留该 Fork 并直接调用 `mesh_send_peer(targetId: jobId, kind: "directive", message: "...")` 实时打回 Fork 返工；遇产品级冲突再请示用户。

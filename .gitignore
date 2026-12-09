@@ -1,14 +1,5 @@
 .build/
-.swiftpm/
-DerivedData/
-.claude/settings.local.json
-.claude/skills/
-state/
-logs/
-*.jsonl
-*.sqlite
-*.sqlite-shm
-*.sqlite-wal
-.env
-*.bak-*
+bin/
 .DS_Store
+*.xcodeproj
+.swiftpm/
