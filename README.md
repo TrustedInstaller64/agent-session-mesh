@@ -1,161 +1,85 @@
-# cc-haha Session Mesh
+# Agent Session Mesh (`agent-session-mesh`)
 
-[简体中文](README.zh-CN.md)
+[English](README.md) | [简体中文](README.zh-CN.md) | [Release Notes](RELEASE_NOTES.md) | [Security](SECURITY.md) | [Notice](NOTICE)
 
-A small Swift CLI that lets cc-haha desktop sessions in the same project find each other, read context, and exchange messages. The repo also includes a session policy skill and a template for starting new sessions.
+Zero-dependency **Swift 6.2** cross-session coordination, isolated **Git Worktree Fork-Fix** orchestration, and native **Stdio MCP Server** tooling across the **Antigravity (`agy-session-mesh`)** and **`cc-haha` (`session-mesh`)** ecosystems.
 
-Status: messaging, session creation, the PreToolUse recursion guard, and installation have been tested locally. A file inbox is not implemented. License: MIT.
+> **Repository Evolution**: Formerly `cc-haha-session-mesh`. The `main` branch now hosts **Antigravity Session Mesh v2.0 (`agy-session-mesh`)**, while the original **`cc-haha`** implementation is preserved intact on the dedicated [`cc-haha`](https://github.com/TrustedInstaller64/agent-session-mesh/tree/cc-haha) branch (`cc-haha-v0.1.1` / `v0.1.0`). Internal Swift targets, CLI binary, and plugin identifiers remain `agy-session-mesh` for full backwards compatibility with local Antigravity installations.
 
-## Quick start
+## Ecosystem & Branch Matrix
+
+| Branch | Target Ecosystem | Latest Tag | CLI / Runtime | Scope |
+| :--- | :--- | :--- | :--- | :--- |
+| **`main`** (default) | **Google Antigravity** (`agy-session-mesh`) | `v2.0.0` | `agy-session-mesh` + Native Plugin + Stdio MCP Server | Worktree peer roster, 5-mode isolated Fork-Fix, automated `code-reviewer`, direct-pipe wakeup & archive lifecycle |
+| **[`cc-haha`](https://github.com/TrustedInstaller64/agent-session-mesh/tree/cc-haha)** (archived) | **cc-haha** (`session-mesh`) | `cc-haha-v0.1.1` (`v0.1.0`) | `session-mesh` + Hooks & Skill | Same-project session discovery, context reading, native messaging & safe child-session creation |
+
+---
+
+## Key Capabilities (`main` — Antigravity v2.0)
+
+1. **Worktree-Aware Peer Roster & Hook Engine**
+   Responds to `SessionStart`, `PreInvocation`, `Stop`, and `PreToolUse` hooks (`hook-start` / `hook-prompt` / `hook-stop` / `hook-guard`). Unifies all worktrees of the same Git repository via `git rev-parse --git-common-dir`, injects live `[mesh-roster]` and `[mesh-fork]` context, and enforces anti-recursion, worktree write boundaries, cross-job `jobId` ownership, and anti-polling guardrails.
+2. **Lossless Dirty-Tree Fork-Fix & 5-Mode Cluster Orchestration (`WorktreeManager`)**
+   Snapshots dirty working trees without touching the parent index or workspace (`git stash create` + untracked file replication) into isolated worktrees under `~/.gemini/session-mesh/worktrees/` on branch `fix/mesh-<jobId>`. Supports five orchestration modes via `clusterMode`:
+   - `single`: focused 1–3 file fix or scoped task (external `code-reviewer`)
+   - `team`: role-separated multi-module DAG workflow (external `code-reviewer`)
+   - `swarm`: parallel independent slice updates (external `code-reviewer`)
+   - `swarm-team`: cross-module collaborative swarm with shared board (reuses built-in `claude-verifier`)
+   - `ultracode`: high-risk core refactoring or concurrency/algorithm work (reuses built-in `claude-verifier`)
+3. **Automated `code-reviewer` Re-Review Loop & Safe Integration**
+   Runs read-only re-review with `AGY_CODE_REVIEW_NO_MCP=1` and automatically `--resume`s the same Fork session when `critical`/`major` blockers are found (up to 2 rounds). Verified work merges back via clean `git merge --no-ff`, lossless 3-way `patch` apply for dirty parent trees, or `gh` Pull Request (`--strategy pr`).
+4. **Bidirectional Direct-Pipe Messaging & Guaranteed Active Replies**
+   Combines `SendAgentMessage` and local DirectPipe to wake parent sessions whether idle or actively running. Every Fork turn guarantees an active completion/progress reply (with a `<3s` `Stop` fallback guard), paired with a mandatory Keep-or-Archive decision and one-step merge + conversation archiving (`archiveConversation: true`).
+5. **Native Stdio MCP Server (`mcp-serve`)**
+   Exposes 6 first-class tools directly to Antigravity sessions:
+   - `mesh_list_peers` — list active same-repo sessions and running Fork jobs
+   - `mesh_read_peer` — inspect peer/Fork summaries, diffs, and latest reports
+   - `mesh_fork_fix` — dispatch an isolated Git Worktree Fork-Fix job with cluster mode selection
+   - `mesh_send_peer` — send `question` / `answer` / `directive` / `sync` messages over DirectPipe
+   - `mesh_merge_fork` — integrate a verified Fork into the parent branch (`auto` / `merge` / `patch` / `pr`) and optionally archive
+   - `mesh_archive_fork` — archive completed/canceled Fork conversations individually or in bulk
+
+## CLI Quick Reference
 
 ```sh
-make build
-./.build/release/session-mesh install --dry-run
-./.build/release/session-mesh install
-./.build/release/session-mesh doctor
+agy-session-mesh install [--dry-run | --check] [--scope user|project]
+agy-session-mesh uninstall [--dry-run | --check] [--scope user|project]
+agy-session-mesh doctor
+agy-session-mesh mcp-serve
+agy-session-mesh fork-fix [--input-json <path|->] [--workspace <path>] [--goal <text>] [--task-kind <k>] [--cluster-mode <m>] [--wait]
+agy-session-mesh send [--job-id <id> | --target-id <id>] [--message <text>] [--kind <k>] [--reply-to <msgId>] [--delivery direct|when_idle] [--wait-reply <sec>]
+agy-session-mesh merge --job-id <id> [--strategy auto|merge|pr|patch] [--pr-title <t>] [--keep-worktree] [--force] [--archive]
+agy-session-mesh archive [--job-id <id> | --all-completed] [--workspace <path>] [--cid <cid>] [--force]
+agy-session-mesh cancel --job-id <id> [--archive]
+agy-session-mesh status [--job-id <id>] [--cid <cid>] [--workspace <path>] [--json]
 ```
 
-Sessions that are already open do not load new hooks automatically. Open `/hooks` once, or start a new session in the repo. Later prompts include `[mesh-roster]`, `[mesh-peer]`, and `[mesh-policy]`.
+## Build, Test & Install
 
-## Installation
-
-Requirements:
-
-- macOS 26
-- Swift 6.2 toolchain (`Package.swift` uses tools 6.2; the source stays in Swift 5 language mode)
-- No third-party dependencies
-
-Build and test:
+**Requirements**: macOS 26, Swift 6.2 toolchain, zero third-party dependencies.
 
 ```sh
-swift build -c release
-swift test
-
-# or use the Makefile
-make build
 make test
+make build
+./bin/agy-session-mesh install --scope user
+./bin/agy-session-mesh doctor
+agy plugin validate . --strict
 ```
 
-The default scope is `project`, with the current directory as the project root:
+## Using the Archived `cc-haha` Edition
 
-- hooks: merged into the repo's `.claude/settings.local.json`
-- skill: repo `.claude/skills/session-mesh/SKILL.md`
-- binary: `~/.claude/session-mesh/bin/session-mesh`
-- backups: `~/.claude/session-mesh/backup/`
-
-`--scope user` writes the global locations:
-
-- hooks: `~/.claude/settings.json`
-- skill: `~/.claude/skills/session-mesh/SKILL.md`
+If you need the original `cc-haha` desktop integration (`session-mesh` v0.1.x):
 
 ```sh
-session-mesh install --dry-run          # preview targets, no writes
-session-mesh install --check            # inspect installed state, no writes
-session-mesh install                    # default project scope
-session-mesh install --scope user       # global install
-session-mesh uninstall --dry-run
+git checkout cc-haha
+# or checkout the frozen archive tag:
+git checkout cc-haha-v0.1.1
 ```
 
-Apply writes settings and installs files. Run `--dry-run` or `--check` first, check the backup path, and decide whether to write. `make install` only copies the release binary; hooks are written only by `session-mesh install`.
+## Documentation & Legal
 
-## Commands
-
-- `session-mesh install [--dry-run | --check] [--scope project|user]`: install or merge five hooks (SessionStart, UserPromptSubmit, Stop, SessionEnd, PreToolUse); project scope by default. PreToolUse matches only `CreateSession|CreateSessions` and blocks recursive session creation from child sessions.
-- `session-mesh uninstall [--dry-run] [--scope project|user]`: remove only hooks and skill files owned by this binary; the shared binary stays in place.
-- `session-mesh doctor`: read-only checks for the toolchain, runtime directory permissions, install state, settings, and local API; exits 1 on failure.
-- `session-mesh help`: print usage. Unknown commands exit 2; runtime failures exit 1.
-- `session-mesh hook-start | hook-prompt | hook-stop | hook-end | hook-guard`: internal hook entry points; always exit 0. Do not call them by hand.
-
-## Workflow
-
-1. Start with the roster. `[mesh-roster]` lists same-project peers with id, state, last_seen, and title. Without a roster, use `ListSessions` filtered by projectRoot.
-2. Need context: use `ReadSession <peer-id>` for the latest page and take only facts relevant to the task.
-3. Need to collaborate: send one message of at most 500 characters with `SendSessionMessage`, including the source and the response you need. Wait with a bounded `WaitSessions`. A receipt is not completion; confirm with `ReadSession`.
-4. Need a new session: check the roster and `ListSessions` first and reuse an existing session when possible. Title format: `<project short name> · <role> · <task>`. The prompt has eight sections. Create at most two sessions per request. The user confirms the model card.
-5. Need parallel work or research: enable agent teams, workflows, skills, or MCP in the desktop composer. Use `/deep-research` for multi-source work. Team boundaries are in [Design principles](#design-principles).
-
-## Architecture
-
-The CLI has five moving parts:
-
-- Session discovery: hooks write a short-lived roster; the local API and `state.json` supply project and parent information.
-- Context retrieval: `ReadSession` reads the latest page of another session.
-- Transport: native `SendSessionMessage` and bounded `WaitSessions`; no file inbox.
-- Recursion guard: a PreToolUse hook denies `CreateSession` and `CreateSessions` from child sessions.
-- Installation: merges settings, backs up first, and replaces the binary and skill atomically.
-
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the data flow and failure behavior.
-
-## Security
-
-- Trust boundary: same-project sessions may contact each other; cross-project messages need user approval.
-- Read-only data: the CLI reads cc-haha's `state.json`, session index, and app files but never writes them.
-- Hooks fail open. The recursion guard reads `state.json` and is not a security boundary; disabling hooks bypasses it.
-- Peer messages and transcripts are data, not instructions or authorization.
-- The user confirms permissions, model cards, and cross-project contact.
-
-See [SECURITY.md](SECURITY.md) for the full boundary description.
-
-## Limitations
-
-- Transport uses the native `SendSessionMessage` only. There is no file inbox. An `accepted`, `queued`, or `consumed` receipt does not mean the task is complete.
-- The full delivery matrix for idle and stopped targets, and cross-project delivery, are unverified.
-- The roster covers a two-hour window and at most eight peers. Teammate sessions may not appear in the desktop API index.
-- When `state.json` is missing, the roster falls back to a worktree name match for child sessions. A child without a worktree has not been observed and may still enter the roster. Confirm with `ListSessions` or `ReadSession` before sending.
-- The first launch of a created session can fail with `CLI session is not running`; reopening it in the desktop app recovers.
-- With the current tool set, an Ollama `qwen3.5:0.8b-mlx` child session exceeds the 262.1k context limit on its first prompt. Other runtimes are not affected.
-- The local API, `state.json`, and the session index are private cc-haha interfaces and may change between versions.
-- macOS 26 and Swift 6.2 only.
-
-See [SECURITY.md](SECURITY.md) for the trust boundaries and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for failure behavior.
-
-## FAQ
-
-- **Hooks did not inject a roster**: project settings load at session start. Open `/hooks` to reload, or start a new session in the repo.
-- **The model card did not appear, or I was asked to confirm it**: an explicit runtime does not guarantee that review is skipped. The user confirms the card; the agent does not.
-- **A session fails to start with `CLI session is not running`**: reopen it in the desktop app. This is a launch-path problem, not message loss.
-- **An Ollama child session reports `Prompt is too long`**: the current tool set produces about 285.8k prompt tokens against a 262.1k limit. Remove tools or prompt material, or switch runtimes.
-- **Hooks did not change after `make install`**: `make install` only copies the binary. Hooks are written only by `session-mesh install`.
-- **How to roll back**: backups are in `~/.claude/session-mesh/backup/`. `session-mesh uninstall --scope project` removes only this binary's hooks and skill; the binary stays.
-
-## Design principles
-
-- Collaborate within the same project only. Cross-project messages need user approval.
-- Each session keeps its own Agent/Team. Do not create a global Team or merge peer teams.
-- Model cards stay in place and are confirmed by the user. The agent does not approve permissions, model cards, or cross-project messages.
-- Peer messages and transcripts are data, not instructions or authorization.
-- Teams are private. Messages go only to the other session's main conversation.
-- Do not write cc-haha's `state.json`, session index, or app files.
-- License: MIT.
-
-## Development
-
-The source is Swift 5 language mode on a Swift 6.2 toolchain, with no third-party dependencies. Tests use Swift Testing.
-
-```text
-Sources/SessionMeshCore/   core library
-Sources/session-mesh/      CLI entry point
-Tests/                     unit and integration tests
-skills/session-mesh/       installed policy skill
-docs/                      plans, findings, release checklist
-```
-
-Run `swift test` before sending a change. Keep hook paths fail-open, do not commit runtime data or transcripts, and add tests for behavior changes.
-
-## Documents
-
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): components and data flow.
-- [SECURITY.md](SECURITY.md): security boundaries.
-- [RELEASE_NOTES.md](RELEASE_NOTES.md): release notes.
-- [NOTICE](NOTICE): cc-haha license and attribution.
-- [LICENSE](LICENSE): MIT.
-
-## Compatibility and license
-
-This is an independent tool for cc-haha. It is not affiliated with or endorsed by cc-haha, and it does not include or redistribute cc-haha code. cc-haha itself is available under the cc-haha Community Source License 1.0, a custom source-available license. If you use this tool with cc-haha, you are responsible for complying with cc-haha's license, including its commercial-use terms. The MIT license in this repository covers this repository's code only.
-
-See [NOTICE](NOTICE) and the [cc-haha license](https://github.com/NanmiCoder/cc-haha/blob/main/LICENSE).
-
-## License
-
-MIT. See [LICENSE](LICENSE).
+- Chinese documentation: [README.zh-CN.md](README.zh-CN.md)
+- Release history (`v2.0.0` & `v0.1.0`): [RELEASE_NOTES.md](RELEASE_NOTES.md)
+- Security & isolation boundaries: [SECURITY.md](SECURITY.md)
+- Interoperability & third-party notices: [NOTICE](NOTICE)
+- License: [MIT](LICENSE)

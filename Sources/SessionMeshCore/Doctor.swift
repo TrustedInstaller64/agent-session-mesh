@@ -1,182 +1,201 @@
+import CryptoKit
 import Foundation
 
-enum Doctor {
-    struct Environment {
-        let fileManager: FileManager
-        let homeDirectory: URL
-        let runtimeRoot: URL
+public enum Doctor {
+    public enum Status: String, Equatable {
+        case pass = "PASS"
+        case warning = "WARN"
+        case failure = "FAIL"
+    }
 
-        init(
-            fileManager: FileManager = .default,
-            homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
-            runtimeRoot: URL = AppPaths.runtimeRoot
+    public struct Check: Equatable {
+        public let name: String
+        public let status: Status
+        public let detail: String
+
+        public init(name: String, status: Status, detail: String) {
+            self.name = name
+            self.status = status
+            self.detail = detail
+        }
+    }
+
+    public struct Environment {
+        public let runtimeRoot: URL
+        public let runtimeBinaryURL: URL
+        public let pluginDirectory: URL
+        public let referenceBinaryURL: URL?
+        public let fileManager: FileManager
+
+        public init(
+            runtimeRoot: URL = AppPaths.runtimeRoot,
+            runtimeBinaryURL: URL = AppPaths.installedBinaryURL,
+            pluginDirectory: URL = AppPaths.userPluginDirectory,
+            referenceBinaryURL: URL? = Doctor.defaultReferenceBinaryURL(),
+            fileManager: FileManager = .default
         ) {
-            self.fileManager = fileManager
-            self.homeDirectory = homeDirectory
             self.runtimeRoot = runtimeRoot
-        }
-
-        var settingsURL: URL {
-            homeDirectory.appendingPathComponent(".claude/settings.json")
-        }
-
-        var binaryURL: URL {
-            runtimeRoot.appendingPathComponent("bin/session-mesh")
+            self.runtimeBinaryURL = runtimeBinaryURL
+            self.pluginDirectory = pluginDirectory
+            self.referenceBinaryURL = referenceBinaryURL
+            self.fileManager = fileManager
         }
     }
 
-    struct Check {
-        enum Status {
-            case pass
-            case warning
-            case failure
-
-            var label: String {
-                switch self {
-                case .pass:
-                    return "PASS"
-                case .warning:
-                    return "WARN"
-                case .failure:
-                    return "FAIL"
-                }
-            }
+    public static func defaultReferenceBinaryURL() -> URL? {
+        let candidate = Installer.defaultBinarySource
+        guard candidate.lastPathComponent == "agy-session-mesh",
+              FileManager.default.isExecutableFile(atPath: candidate.path) else {
+            return nil
         }
-
-        let name: String
-        let status: Status
-        let detail: String
+        return candidate
     }
 
-    static func run(writeOutput: (String) -> Void = { print($0) }) -> Int32 {
-        let checks = runChecks()
-        for check in checks {
-            writeOutput("[\(check.status.label)] \(check.name): \(check.detail)")
-        }
-        let failures = checks.filter { $0.status == .failure }.count
-        let warnings = checks.filter { $0.status == .warning }.count
-        let passed = checks.count - failures - warnings
-        writeOutput("Doctor: \(passed) passed, \(warnings) warning(s), \(failures) failure(s)")
-        return failures == 0 ? 0 : 1
+    public static func sha256Hex(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
-    static func runChecks(environment: Environment = Environment()) -> [Check] {
+    public static func sha256File(at url: URL) -> String? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return sha256Hex(data)
+    }
+
+    public static func run(environment: Environment = Environment()) -> [Check] {
         [
-            checkSwiftToolchain(),
+            checkExecutable(name: "Git CLI", envKey: nil, candidates: ["/opt/homebrew/bin/git", "/usr/bin/git"], fallback: "git", required: true),
+            checkExecutable(name: "Antigravity CLI (agy)", envKey: "AGY_SESSION_MESH_AGY_BIN", candidates: [AppPaths.homeDirectory.appendingPathComponent(".local/bin/agy").path, "/opt/homebrew/bin/agy", "/usr/local/bin/agy"], fallback: "agy", required: true),
+            checkExecutable(name: "GitHub CLI (gh)", envKey: nil, candidates: ["/opt/homebrew/bin/gh", "/usr/local/bin/gh"], fallback: "gh", required: false),
             checkRuntimeDirectory(environment: environment),
-            checkInstalledBinary(environment: environment),
-            checkSettingsFile(environment: environment),
-            checkSettingsPermissions(environment: environment),
-            checkLocalAPI()
+            checkBinary(name: "Runtime binary", url: environment.runtimeBinaryURL, fm: environment.fileManager),
+            checkPluginBundle(environment: environment),
+            checkArtifactIntegrity(environment: environment),
+            checkStateStore(environment: environment)
         ]
     }
 
-    // MARK: - Checks
-
-    private static func checkSwiftToolchain() -> Check {
-        guard FileManager.default.isExecutableFile(atPath: "/usr/bin/xcrun") else {
-            return Check(name: "Swift toolchain", status: .failure, detail: "xcrun not found")
-        }
-        guard let result = Shell.run(executable: "/usr/bin/xcrun", arguments: ["--find", "swift"]),
-              result.status == 0 else {
-            return Check(name: "Swift toolchain", status: .failure, detail: "xcrun cannot locate swift")
-        }
-        let path = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !path.isEmpty else {
-            return Check(name: "Swift toolchain", status: .failure, detail: "swift path is empty")
-        }
-        return Check(name: "Swift toolchain", status: .pass, detail: path)
+    public static func formatReport(_ checks: [Check]) -> String {
+        let lines = checks.map { "[\($0.status.rawValue)] \($0.name): \($0.detail)" }
+        let fails = checks.filter { $0.status == .failure }.count
+        let warns = checks.filter { $0.status == .warning }.count
+        let summary = "Summary: \(checks.count) checks, \(fails) failed, \(warns) warnings"
+        return (lines + [summary]).joined(separator: "\n")
     }
 
-    static func checkRuntimeDirectory(environment: Environment) -> Check {
-        let fileManager = environment.fileManager
+    public static func hasFailure(_ checks: [Check]) -> Bool {
+        checks.contains { $0.status == .failure }
+    }
+
+    private static func checkExecutable(name: String, envKey: String?, candidates: [String], fallback: String, required: Bool) -> Check {
+        if let path = Shell.resolveExecutable(envKey: envKey, candidates: candidates, fallbackName: fallback) {
+            return Check(name: name, status: .pass, detail: path)
+        }
+        return Check(name: name, status: required ? .failure : .warning, detail: "未检测到可执行文件")
+    }
+
+    private static func checkRuntimeDirectory(environment: Environment) -> Check {
+        let fm = environment.fileManager
         let root = environment.runtimeRoot
-        var isDirectory: ObjCBool = false
-        if fileManager.fileExists(atPath: root.path, isDirectory: &isDirectory) {
-            guard isDirectory.boolValue else {
-                return Check(name: "Runtime directory", status: .failure, detail: "\(root.path) is not a directory")
-            }
-            guard let attributes = try? fileManager.attributesOfItem(atPath: root.path),
-                  let mode = (attributes[.posixPermissions] as? NSNumber)?.intValue else {
-                return Check(name: "Runtime directory", status: .warning, detail: "cannot read permissions")
-            }
-            if mode & 0o077 != 0 {
-                return Check(
-                    name: "Runtime directory",
-                    status: .warning,
-                    detail: "\(root.path) permissions \(String(mode, radix: 8)); expected 0700"
-                )
-            }
-            return Check(name: "Runtime directory", status: .pass, detail: "\(root.path) (0700)")
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: root.path, isDirectory: &isDir) else {
+            return Check(name: "Runtime directory", status: .warning, detail: "尚未初始化：\(root.path)")
         }
-
-        let parent = root.deletingLastPathComponent()
-        guard fileManager.fileExists(atPath: parent.path) else {
-            return Check(name: "Runtime directory", status: .failure, detail: "\(parent.path) is missing")
+        guard isDir.boolValue else {
+            return Check(name: "Runtime directory", status: .failure, detail: "\(root.path) 不是目录")
         }
-        guard fileManager.isWritableFile(atPath: parent.path) else {
-            return Check(name: "Runtime directory", status: .failure, detail: "\(parent.path) is not writable")
+        guard let attrs = try? fm.attributesOfItem(atPath: root.path),
+              let mode = (attrs[.posixPermissions] as? NSNumber)?.intValue else {
+            return Check(name: "Runtime directory", status: .warning, detail: "无法读取目录权限")
         }
-        return Check(name: "Runtime directory", status: .pass, detail: "not created yet; parent is writable")
+        if mode & 0o077 != 0 {
+            return Check(name: "Runtime directory", status: .warning, detail: "\(root.path) 权限为 \(String(mode, radix: 8))，应为 0700")
+        }
+        return Check(name: "Runtime directory", status: .pass, detail: "\(root.path) (0700)")
     }
 
-    static func checkInstalledBinary(environment: Environment) -> Check {
-        let fileManager = environment.fileManager
-        let binary = environment.binaryURL
-        guard fileManager.fileExists(atPath: binary.path) else {
-            return Check(name: "Installed binary", status: .warning, detail: "not installed")
+    private static func checkBinary(name: String, url: URL, fm: FileManager) -> Check {
+        guard fm.fileExists(atPath: url.path) else {
+            return Check(name: name, status: .warning, detail: "未安装：\(url.path)")
         }
-        guard fileManager.isExecutableFile(atPath: binary.path) else {
-            return Check(name: "Installed binary", status: .warning, detail: "\(binary.path) is not executable")
+        guard fm.isExecutableFile(atPath: url.path) else {
+            return Check(name: name, status: .failure, detail: "不可执行：\(url.path)")
         }
-        return Check(name: "Installed binary", status: .pass, detail: binary.path)
+        return Check(name: name, status: .pass, detail: url.path)
     }
 
-    static func checkSettingsFile(environment: Environment) -> Check {
-        let fileManager = environment.fileManager
-        let settingsURL = environment.settingsURL
-        guard fileManager.fileExists(atPath: settingsURL.path) else {
-            return Check(name: "Settings file", status: .warning, detail: "\(settingsURL.path) not found")
+    private static func checkPluginBundle(environment: Environment) -> Check {
+        let fm = environment.fileManager
+        let dir = environment.pluginDirectory
+        let required = ["plugin.json", "hooks.json", "mcp_config.json", "rules/AGENTS.md", "skills/session-mesh/SKILL.md", "bin/agy-session-mesh"]
+        let missing = required.filter { !fm.fileExists(atPath: dir.appendingPathComponent($0).path) }
+        guard missing.isEmpty else {
+            return Check(name: "Plugin bundle", status: .warning, detail: "缺少文件：\(missing.joined(separator: ", "))")
         }
-        do {
-            let store = SettingsStore(settingsURL: settingsURL, fileManager: fileManager)
-            let settings = try store.readSettings()
-            if let hooks = settings["hooks"], hooks as? [String: Any] == nil {
-                return Check(name: "Settings file", status: .failure, detail: "\"hooks\" is not an object")
+        for jsonFile in ["plugin.json", "hooks.json", "mcp_config.json"] {
+            let fileURL = dir.appendingPathComponent(jsonFile)
+            guard let data = try? Data(contentsOf: fileURL),
+                  (try? JSONSerialization.jsonObject(with: data)) != nil else {
+                return Check(name: "Plugin bundle", status: .failure, detail: "\(jsonFile) 不是合法 JSON")
             }
-            return Check(name: "Settings file", status: .pass, detail: "valid JSON")
-        } catch {
-            return Check(name: "Settings file", status: .failure, detail: error.localizedDescription)
         }
+        return Check(name: "Plugin bundle", status: .pass, detail: dir.path)
     }
 
-    static func checkSettingsPermissions(environment: Environment) -> Check {
-        let fileManager = environment.fileManager
-        let settingsURL = environment.settingsURL
-        guard fileManager.fileExists(atPath: settingsURL.path) else {
-            return Check(name: "Settings permissions", status: .warning, detail: "settings file not found")
+    private static func checkArtifactIntegrity(environment: Environment) -> Check {
+        let fm = environment.fileManager
+        let pluginBinURL = environment.pluginDirectory.appendingPathComponent("bin/agy-session-mesh")
+        let hooksURL = environment.pluginDirectory.appendingPathComponent("hooks.json")
+
+        guard fm.fileExists(atPath: environment.runtimeBinaryURL.path),
+              fm.fileExists(atPath: pluginBinURL.path),
+              fm.fileExists(atPath: hooksURL.path) else {
+            return Check(name: "Artifact SHA-256", status: .warning, detail: "尚未完成完整安装，跳过漂移校验")
         }
-        guard fileManager.isReadableFile(atPath: settingsURL.path) else {
-            return Check(name: "Settings permissions", status: .failure, detail: "not readable")
+        guard let runtimeHash = sha256File(at: environment.runtimeBinaryURL),
+              let pluginBinHash = sha256File(at: pluginBinURL),
+              let installedHooksHash = sha256File(at: hooksURL) else {
+            return Check(name: "Artifact SHA-256", status: .failure, detail: "无法计算已安装二进制或 hooks.json 的 SHA-256")
         }
-        guard fileManager.isWritableFile(atPath: settingsURL.path) else {
-            return Check(name: "Settings permissions", status: .failure, detail: "not writable")
+        if runtimeHash != pluginBinHash {
+            return Check(
+                name: "Artifact SHA-256",
+                status: .failure,
+                detail: "运行时二进制 (\(runtimeHash.prefix(12))) 与插件二进制 (\(pluginBinHash.prefix(12))) SHA-256 漂移不一致"
+            )
         }
-        return Check(name: "Settings permissions", status: .pass, detail: "readable and writable")
+        if let refURL = environment.referenceBinaryURL,
+           fm.fileExists(atPath: refURL.path),
+           let refHash = sha256File(at: refURL),
+           refHash != runtimeHash {
+            return Check(
+                name: "Artifact SHA-256",
+                status: .failure,
+                detail: "构建二进制 (\(refHash.prefix(12))) 与已安装二进制 (\(runtimeHash.prefix(12))) SHA-256 漂移，请执行 make install"
+            )
+        }
+        let expectedHooksHash = sha256Hex(Data(PluginAssets.hooksJSON.utf8))
+        if installedHooksHash != expectedHooksHash {
+            return Check(
+                name: "Artifact SHA-256",
+                status: .failure,
+                detail: "已安装 hooks.json (\(installedHooksHash.prefix(12))) 与期望 (\(expectedHooksHash.prefix(12))) SHA-256 漂移不一致"
+            )
+        }
+        return Check(
+            name: "Artifact SHA-256",
+            status: .pass,
+            detail: "bin=\(runtimeHash.prefix(12)) hooks=\(installedHooksHash.prefix(12))"
+        )
     }
 
-    private static func checkLocalAPI() -> Check {
-        let port: Int
-        do {
-            port = try LocalAPI.readPort()
-        } catch {
-            return Check(name: "Local API", status: .warning, detail: error.localizedDescription)
+    private static func checkStateStore(environment: Environment) -> Check {
+        let jobsURL = environment.runtimeRoot.appendingPathComponent("state/fork-jobs.json")
+        guard environment.fileManager.fileExists(atPath: jobsURL.path) else {
+            return Check(name: "Fork job store", status: .pass, detail: "空状态（尚未创建任务）")
         }
-        do {
-            let sessions = try LocalAPI.fetchSessions()
-            return Check(name: "Local API", status: .pass, detail: "\(sessions.count) session(s) on port \(port)")
-        } catch {
-            return Check(name: "Local API", status: .warning, detail: "port \(port): \(error.localizedDescription)")
+        guard let data = try? Data(contentsOf: jobsURL),
+              let jobs = try? MeshJSON.makeDecoder().decode([ForkJobRecord].self, from: data) else {
+            return Check(name: "Fork job store", status: .failure, detail: "\(jobsURL.path) JSON 解析失败")
         }
+        return Check(name: "Fork job store", status: .pass, detail: "\(jobs.count) 条任务记录有效")
     }
 }

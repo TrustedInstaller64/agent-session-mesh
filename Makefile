@@ -1,29 +1,19 @@
-SWIFT ?= swift
-CONFIGURATION ?= release
-
-RUNTIME_DIR := $(HOME)/.claude/session-mesh
-BIN_DIR := $(RUNTIME_DIR)/bin
-INSTALLED_BINARY := $(BIN_DIR)/session-mesh
-BUILD_BINARY := .build/$(CONFIGURATION)/session-mesh
-
-.PHONY: build test install uninstall doctor
+.PHONY: build test install doctor clean
 
 build:
-	$(SWIFT) build -c $(CONFIGURATION)
+	swift build -c release
+	mkdir -p bin
+	cp .build/release/agy-session-mesh bin/agy-session-mesh
+	chmod 755 bin/agy-session-mesh
 
 test:
-	$(SWIFT) test
+	swift test
 
 install: build
-	install -d -m 700 "$(BIN_DIR)"
-	install -m 755 "$(BUILD_BINARY)" "$(INSTALLED_BINARY)"
-	@echo "Installed $(INSTALLED_BINARY)"
-	@echo "Hooks were not modified; run 'session-mesh install' to merge them."
+	./bin/agy-session-mesh install --scope user
 
-uninstall:
-	@echo "Removing $(INSTALLED_BINARY); hooks are left unchanged."
-	@echo "Run 'session-mesh uninstall' before this step if hooks should be reverted."
-	rm -f "$(INSTALLED_BINARY)"
+doctor:
+	./bin/agy-session-mesh doctor
 
-doctor: build
-	$(BUILD_BINARY) doctor
+clean:
+	swift package clean

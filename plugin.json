@@ -1,0 +1,15 @@
+{
+  "name": "agy-session-mesh",
+  "displayName": "Antigravity Session Mesh",
+  "version": "2.0.0",
+  "description": "Cross-session peer roster, aggressive Fork branch routing, bidirectional direct-pipe messaging, five-mode cluster orchestration, and Main-verified PR merge to main.",
+  "logo": "assets/logo.svg",
+  "author": {
+    "name": "TrustedInstaller"
+  },
+  "suggestedPrompts": [
+    "List active peer sessions and Fork tasks in this repository",
+    "Propose and dispatch an isolated Fork branch with the best cluster mode",
+    "Inspect the Fork PR report and merge the verified branch into main"
+  ]
+}

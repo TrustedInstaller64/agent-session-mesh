@@ -1,22 +1,40 @@
 NOTICE
 
-This repository is an independent interoperability tool for cc-haha.
-It is not affiliated with, endorsed by, or sponsored by cc-haha or its
-maintainers.
+This repository (agent-session-mesh, formerly cc-haha-session-mesh) provides
+independent interoperability tooling for two local AI coding-agent ecosystems:
+
+1. Google Antigravity (`main` branch — `agy-session-mesh` v2.0+)
+2. cc-haha (`cc-haha` branch, tags `cc-haha-v0.1.1` / `v0.1.0` — `session-mesh`)
+
+It is not affiliated with, endorsed by, or sponsored by Google, Antigravity,
+cc-haha, or their respective maintainers.
+
+## Antigravity Notice (`main` branch)
+
+This repository does not include or redistribute Antigravity source code,
+binaries, or proprietary assets. It interacts with a locally installed
+Antigravity environment exclusively through its public plugin, hook, Stdio MCP,
+and local loopback interfaces.
+
+"Antigravity" and related names belong to their respective owners and are used
+here solely to describe compatibility.
+
+## cc-haha Notice (`cc-haha` branch & lineage)
 
 This repository does not include or redistribute cc-haha source code,
-binaries, or assets. It interacts with a locally installed cc-haha instance
-through its local API and files.
+binaries, or assets. The archived `cc-haha` branch interacts with a locally
+installed cc-haha instance through its local API and files.
 
 cc-haha is distributed under the cc-haha Community Source License 1.0, a
 custom source-available license, not an OSI-approved open-source license:
 
 https://github.com/NanmiCoder/cc-haha/blob/main/LICENSE
 
-Using cc-haha, including through this tool, remains subject to cc-haha's
-license, including its noncommercial and commercial-use terms. The MIT
-license in this repository applies only to the code in this repository and
-does not grant any rights to cc-haha.
+Using cc-haha, including through the archived `cc-haha` branch of this tool,
+remains subject to cc-haha's license, including its noncommercial and
+commercial-use terms. The MIT license in this repository applies only to the
+code in this repository and does not grant any rights to Antigravity or
+cc-haha.
 
 "cc-haha" and related names belong to their respective owners. This project
-uses the name only to describe compatibility.
+uses the name only to describe compatibility and project lineage.

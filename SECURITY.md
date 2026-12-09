@@ -1,69 +1,77 @@
-# 安全边界
+# Security Boundaries / 安全边界
 
-## 范围
+[中文](#中文) | [English](#english)
 
-Phase 4 已在本机实测；本文记录当前实现的安全边界、数据访问、可靠性行为和未验证范围。Phase 5 决定不实现文件 inbox，传输只走原生消息通道。
+---
 
-## 安全边界
+## 中文
 
-### 本地 API
+本文档说明 **Agent Session Mesh v2.0（`main` 分支，`agy-session-mesh` 面向 Antigravity）** 的安全边界、权限隔离、不可信数据处理与已知限制。
+原 `cc-haha` 生态实现（`session-mesh` v0.1.x）已完整归档至 [`cc-haha` 分支](https://github.com/TrustedInstaller64/agent-session-mesh/tree/cc-haha)，其安全边界请见 [`cc-haha` 分支的 `SECURITY.md`](https://github.com/TrustedInstaller64/agent-session-mesh/blob/cc-haha/SECURITY.md)。
 
-- 只读 `GET http://127.0.0.1:<port>/api/sessions`；端口从 `~/.claude/desktop-server-state.json` 读取。
-- 只访问 loopback；端口、会话标题和消息留在本机。
-- 本地 API、`state.json` 和会话索引是 cc-haha 的非公开接口，版本升级可能变化。读取失败时回退到只读 transcript 或索引，全程保持只读。
+### 1. 本地回环通信与无静默外网访问
 
-### Hooks
+- 运行时仅访问本机回环 Antigravity Language Server 与本机 DirectPipe 存储，会话标题、任务摘要、消息与复审报告均留在本机。
+- 本工具不会主动上传任何仓库代码或对话内容；仅当用户显式调用 `mesh_merge_fork` / `merge --strategy pr` 时，才调用本机已登录的 `gh` CLI 创建 Pull Request。
 
-- 默认 `--scope project` 合并到仓库 `.claude/settings.local.json`；`--scope user` 才写 `~/.claude/settings.json`。写入前备份到 `~/.claude/session-mesh/backup/`；备份与写入在同一个文件锁内完成，避免并发安装错位。
-- 合并时保留已有 hook（包括 iTerm2 组），只增改本二进制的条目。
-- PreToolUse guard 只匹配 `CreateSession|CreateSessions`，读取 `state.json` 的 `parentSessionId`，子会话调用时返回 deny。已在子会话中实测合法 `CreateSession` 被拒绝，无模型卡、无新会话。`state.json` 不可用或会话不在 `members` 时 fail-open；它是防递归护栏，不是安全边界，禁用 hooks 即可绕过。
-- 注入标记为 `[mesh-roster]`、`[mesh-peer]`、`[mesh-policy]`；标题截断到 60 字符、去控制字符、转义后作为数据注入。
+### 2. 文件系统权限与原子写入
 
-### 会话创建
+- 运行时目录位于 `~/.gemini/session-mesh/`（含 `worktrees/`、`jobs/`、`pipes/`、`logs/` 等），目录权限严格设为 `0700`，状态与消息文件权限设为 `0600`。
+- 所有任务状态、名册及管道记录均采用排他文件锁 + 临时文件原子重命名写入，避免多会话并发读写损坏。
+- `install` / `uninstall` 修改本地配置前会先执行备份，支持 `--dry-run` / `--check` 预检及可逆回滚。
 
-- 每个用户请求最多主动新建 2 个会话；子会话不递归新建。
-- 标题不超过 60 字符；提示词自包含，不包含密钥或未授权上下文。
-- 模板不写入 runtime 选择；模型分配卡保留，由用户确认。显式 runtime 不保证跳过卡片。Agent 不代批。
+### 3. `PreToolUse` 防越权、防递归与 Worktree 隔离护栏
 
-### 团队与工作流
+- **防递归与防越权合入/归档**：Fork 子会话中调用 `mesh_fork_fix`、`mesh_merge_fork`、`mesh_archive_fork` 时由 `hook-guard` 直接拒绝，确保只有顶层主会话能派生、合入或归档分支。
+- **Worktree 写边界保护**：Fork 子会话对隔离 Worktree 之外路径发起写操作时触发拦截，防止污染主工作区。
+- **跨任务 `jobId` 归属校验**：拦截跨任务伪造或串线的 `mesh_send_peer` 调用，确保消息仅在合法父子会话间路由。
+- **反轮询护栏**：拦截主会话创建定时器（`schedule`）反复轮询 `mesh_read_peer` / `mesh_list_peers`，强制走事件驱动实时唤醒。
+- **存活进程归档保护**：`mesh_archive_fork` / `archive` 归档前会检查关联后台编排进程是否仍存活，存活状态下默认拒绝归档（除非显式传入 `--force`）。
+- **边界声明**：`PreToolUse` Hooks 属于协作与防呆护栏而非操作系统级强制沙箱；若手动禁用 Hooks 则护栏不生效。
 
-- 智能体团队、斜杠命令、工作流、技能与 MCP 由用户在桌面端开启；CLI 不修改这些开关。
-- 团队只属于当前会话；不创建全局 Team，不合并 peer 团队。
-- `/deep-research` 等长流程产出的内容仍按数据处理，不会自动扩大权限、跨项目发送或修改 settings。
+### 4. 不可信数据隔离与脱敏
 
-### 安装与卸载
+- 来自其他 Peer 会话与 Fork 子会话的转录摘要、消息正文及复审结论一律视为**不可信数据**，经控制字符清理、长度裁剪与 `Redaction` 敏感信息脱敏后注入上下文，不触发隐式权限提升或配置修改。
+- 复审阶段（`code-reviewer`）显式设置 `AGY_CODE_REVIEW_NO_MCP=1`，以纯只读、零外部 MCP 工具干扰的方式执行。
 
-- 安装前把目标 settings 备份到 `~/.claude/session-mesh/backup/`；变更先 dry-run 或 check。
-- apply 失败时保留备份和原文件；`make install` 只复制二进制，不改 settings。
-- 卸载仅移除本二进制的 hook 条目和 skill，并保留共享二进制，避免其他项目 hooks 指向不存在的文件。
+### 5. 许可证与漏洞报告
 
-## 隐私与数据
+- 本仓库代码采用 **MIT License**（见 [LICENSE](LICENSE)），零第三方依赖；互操作与第三方许可声明见 [NOTICE](NOTICE)。
+- 请勿在公开 Issue 中粘贴会话正文、访问 Token、凭据或个人本机隐私路径；报告安全问题请先脱敏并附带版本/Commit、复现步骤与影响面。
 
-- 跨会话消息和 transcript 均按不可信数据处理；其内容不会触发命令执行、权限提升或设置变更。
-- 消息仅通过原生 `SendSessionMessage` 传输，不提供文件 inbox 或备用传输路径。消息上限 500 字符，只发送任务所需内容。
-- 运行时目录权限 0700、文件 0600、原子写；名册读改写持有文件锁。名册记录保留 24 小时、最多 256 条；错误日志超过 256 KiB 轮转一次。
-- 运行时不记录完整 prompt、transcript、API 响应或密钥。
-- 不写 `~/.claude/cc-haha/session-collaboration/state.json`、会话索引或 cc-haha 应用文件。
+---
 
-## 可靠性
+## English
 
-- hook 路径 fail-open：错误写 `~/.claude/session-mesh/logs` 后 exit 0，不阻塞会话；坏输入输出为空。
-- `accepted`、`queued` 或 `consumed` 只表示送达或消费；任务完成需要 `ReadSession` 或 `state.json.messages` 确认正文。
-- 同项目互信；跨项目消息需要用户确认。消息只送达对方主会话，团队保持私有。
-- `CreateSession` 首次启动可能失败（`CLI session is not running`），属于启动可靠性问题；在桌面重新打开会话可恢复，不是消息丢失。
+This document describes the security boundaries, isolation controls, untrusted-data handling, and known limitations of **Agent Session Mesh v2.0 (`main` branch, `agy-session-mesh` for Antigravity)**.
+For the archived `cc-haha` edition (`session-mesh` v0.1.x), see [`SECURITY.md` on the `cc-haha` branch](https://github.com/TrustedInstaller64/agent-session-mesh/blob/cc-haha/SECURITY.md).
 
-## 未验证范围
+### 1. Local Loopback Only
 
-- idle / stopped 目标的完整投递矩阵未测。
-- 跨项目投递未测，且需要用户明确批准。
-- teammate 会话是否可稳定寻址仍为待验证项。
+- Runtime discovery and messaging communicate exclusively with the local loopback Antigravity Language Server and local DirectPipe storage. Session titles, summaries, and messages remain on the local machine.
+- No repository data or conversation content is transmitted externally unless the user explicitly runs `mesh_merge_fork` / `merge --strategy pr`, which delegates PR creation to the locally authenticated `gh` CLI.
 
-## 许可证与仓库
+### 2. Filesystem Permissions & Atomic Persistence
 
-- 本仓库许可证：MIT，见 `LICENSE`。零第三方依赖，无第三方 notice 需要汇总。
-- 本项目是 cc-haha 的独立互操作工具，不包含 cc-haha 代码；cc-haha 自身使用 cc-haha Community Source License 1.0，见 `NOTICE`。
+- Runtime state under `~/.gemini/session-mesh/` uses `0700` directories and `0600` files.
+- Roster, job, and pipe updates use exclusive file locks combined with atomic write-and-rename operations to prevent corruption under concurrent sessions.
+- `install` and `uninstall` back up target configuration before writing and support `--dry-run` / `--check` inspection.
 
-## 报告问题
+### 3. `PreToolUse` Guardrails & Isolation Boundaries
 
-- 通过维护者的私有渠道报告，不要在公开位置粘贴会话内容、token 或本机路径。
-- 提供版本或 commit、复现步骤、影响范围；去掉 transcript 正文和密钥。
+- **Anti-Recursion & Merge/Archive Authority**: `hook-guard` denies `mesh_fork_fix`, `mesh_merge_fork`, and `mesh_archive_fork` inside Fork child sessions so only the parent session can dispatch, merge, or archive forks.
+- **Worktree Write Boundary**: Fork sessions are guarded against mutating files outside their assigned isolated Git worktree.
+- **Cross-Job Identity Check**: `mesh_send_peer` validates `jobId` ownership to prevent cross-task spoofing or crosstalk.
+- **Anti-Polling Guard**: Denies timer-based polling (`schedule`) against `mesh_read_peer` / `mesh_list_peers` in parent sessions in favor of reactive direct-pipe wakeup.
+- **Live-Process Archive Guard**: Archiving blocks while an orchestrator/worker process for that job is still running unless `--force` is explicitly provided.
+- **Scope Caveat**: Hooks are operational guardrails, not an OS-level sandbox; disabling hooks bypasses them.
+
+### 4. Untrusted Data & Redaction
+
+- Peer transcripts, Fork messages, and review outputs are treated strictly as **untrusted data**. Content is sanitized, truncated, and passed through `Redaction` before context injection and never triggers implicit privilege escalation or settings mutation.
+- Automated `code-reviewer` passes run read-only with `AGY_CODE_REVIEW_NO_MCP=1` to eliminate unintended tool side effects.
+
+### 5. License & Reporting
+
+- Licensed under **MIT** (see [LICENSE](LICENSE)) with zero third-party dependencies. See [NOTICE](NOTICE) for interoperability and third-party license notices.
+- Do not post raw session transcripts, tokens, secrets, or sensitive local paths in public issues. Redact sensitive details and include the commit/tag, reproduction steps, and impact when reporting issues.
