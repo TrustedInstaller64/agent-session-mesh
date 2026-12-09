@@ -38,37 +38,6 @@ public enum ForkClusterMode: String, Codable, Equatable, CaseIterable {
     }
 }
 
-public struct ReviewFindingItem: Codable, Equatable {
-    public var id: String
-    public var severity: String
-    public var category: String
-    public var title: String
-    public var file: String
-    public var line: String
-    public var why: String
-    public var fix: String
-
-    public init(
-        id: String,
-        severity: String = "major",
-        category: String = "correctness",
-        title: String,
-        file: String = "",
-        line: String = "-",
-        why: String = "",
-        fix: String = ""
-    ) {
-        self.id = id
-        self.severity = severity
-        self.category = category
-        self.title = title
-        self.file = file
-        self.line = line
-        self.why = why
-        self.fix = fix
-    }
-}
-
 public enum ForkJobState: String, Codable, Equatable {
     case queued
     case preparingWorktree = "preparing_worktree"
