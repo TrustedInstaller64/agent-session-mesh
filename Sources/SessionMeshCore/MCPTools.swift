@@ -52,7 +52,8 @@ public enum MCPTools {
                     file: (item["file"] as? String) ?? "",
                     line: "\(item["line"] ?? "-")",
                     why: (item["why"] as? String) ?? (item["detail"] as? String) ?? "",
-                    fix: (item["fix"] as? String) ?? (item["suggestion"] as? String) ?? ""
+                    fix: (item["fix"] as? String) ?? (item["suggestion"] as? String) ?? "",
+                    confidence: (item["confidence"] as? String) ?? "high"
                 )
             }
         }

@@ -44,6 +44,7 @@ public enum SpawnTemplate {
         - **隔离工作树绝对路径**：`\(job.worktreePath)`（分支：`\(job.branchName)`）
         - **禁止触碰的主工作区绝对路径**：`\(job.workspacePath)`
         - 所有 `read_file`、`edit_file`、`write_file`、`mcp_agy-fast_fast_*`（显式传 `cwd: "\(job.worktreePath)"`）及 `run_command`（先 `cd "\(job.worktreePath)"`）以及任何派生集群子工兵，**必须 100% 指向 `\(job.worktreePath)`**（`PreToolUse` 级联写保护会拦截一切写主工作区行为）。
+        - **最小切口修复纪律（Surgical Fix）**：仅针对原始目标与实证缺陷做最小局部精确改动（Surgical Fix），保持无关逻辑与既有公开契约稳定，严禁顺手跨模块大规模重写或过度防御改造以免引入次生回归。
         - 修改完成后必须在 `\(job.worktreePath)` 内运行编译或测试进行真实验证。
         \(reviewRule)
 
@@ -151,6 +152,8 @@ public enum SpawnTemplate {
         验收综述：\(reviewSummary)
 
         \(list)
+
+        【最小切口修复纪律（Surgical Fix）】：仅针对上述实证阻塞缺陷与原始目标做最小局部精确改动（Surgical Fix），严禁顺手跨模块大规模重写或触碰无关代码以免引入次生回归。
 
         \(closingRule)
 

@@ -9,7 +9,8 @@ public enum MCPToolSchemas {
         "file": ["type": "string", "description": "相对文件路径"],
         "line": ["type": "string", "description": "行号或行区间"],
         "why": ["type": "string", "description": "缺陷原因分析"],
-        "fix": ["type": "string", "description": "建议修复方案"]
+        "fix": ["type": "string", "description": "建议修复方案"],
+        "confidence": ["type": "string", "enum": ["high", "medium"], "description": "证据置信度（默认 high）"]
     ]
 
     private static let findingsFieldSchema: [String: Any] = [

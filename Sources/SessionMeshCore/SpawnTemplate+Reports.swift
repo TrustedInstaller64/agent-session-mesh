@@ -20,6 +20,19 @@ extension SpawnTemplate {
           3. Reliability & performance — check blocking calls, error swallowing, resource leaks.
           4. Contract risk — check API / schema compatibility.
 
+        # Maintainer 反过度审查与边界校准准则（严格执行）
+        本次复审**仅聚焦于**：「原始目标是否真正达成 + 本次 Fork Diff 是否引入新回归（Regression）或实质性安全/可靠性/契约硬伤」。严禁将合理工程边界曲解为 Bug，以下五类情形明确豁免不报：
+          1. **合理能力边界与未实现特性扩展**：原始目标与公开契约未承诺的功能外延、设计取舍或未来扩展需求，绝不判为缺陷。
+          2. **显式防卡死/防爆栈主动保护阈值**：有意识设置的超时上限、截断长度、最大轮次/深度限制或防御性早退机制，属于正当保护而非功能残缺。
+          3. **未触碰的非生产辅助脚本与测试夹具微瑕**：本次 Fork Diff 未修改的周边开发脚本、离线工具或历史测试夹具中的非阻断细枝末节。
+          4. **强行传入内部保留符号或纠结异常文案的病态构造**：假设调用方恶意构造内部保留分隔符/哨兵值（无实际外部攻击面），或对非契约错误提示措辞吹毛求疵。
+          5. **反“挖洞 KPI”凑数**：严禁为凑审查产出而强挑假设性问题或纯代码风格偏好；若无实证阻断缺陷，必须直接返回 `"verdict": "APPROVE"` 且 `"findings": []`。
+
+        # 置信度分级与阻断阈值校准
+        - 每条 finding 必须标注 `confidence`（仅限 `"high"` 或 `"medium"`）：`"high"` 仅限当前代码路径 100% 实证可触发的确定性缺陷；凡依赖未证实外部假设、极端边角推测或建议性质的项，一律只能标 `"medium"`。
+        - `"REQUEST_CHANGES"` **仅限**存在至少 1 条 `confidence == "high"` 且 `severity` 为 `"critical"` 或 `"major"` 的生产阻断缺陷时使用；若仅有 `minor` 或 `confidence == "medium"` 项，最高只能给 `"COMMENT"`（无实质问题直接给 `"APPROVE"`）。
+        - 每条 finding 的 `fix` 必须给出**最小局部切口（Surgical Fix）**，仅锁定根因做最小精确修补，严禁要求顺手跨模块大规模重写。
+
         \(langRule)
         重要：本次变更的完整 diff 与修改文件最新带行号全文已在下方 100% 内联；严禁调用 `run_command`（当前运行在只读无 shell 沙箱下），仅在确需核实未变更调用链时按需调用 `read_file`，并在单轮内直接输出严格校准结论，不要挑纯代码风格问题。
 
@@ -27,7 +40,7 @@ extension SpawnTemplate {
         - `verdict`: `"APPROVE"` | `"COMMENT"` | `"REQUEST_CHANGES"`
         - `summary`: 简洁总体复审结论
         - `checks`: `{"correctness":"...","security":"...","reliability_performance":"...","contract_risk":"..."}`
-        - `findings`: 数组，每项含 `id`, `category`, `severity` (`critical`|`major`|`minor`), `title`, `file`, `line`, `why`, `fix`
+        - `findings`: 数组（无阻断或实质问题时为 `[]`），每项含 `id`, `category`, `severity` (`critical`|`major`|`minor`), `confidence` (`high`|`medium`), `title`, `file`, `line`, `why`, `fix`
 
         # 原始任务目标（\(job.effectiveTaskKind.displayTitle)）
         \(job.goal)
