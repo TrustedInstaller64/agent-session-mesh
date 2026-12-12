@@ -1,85 +1,147 @@
 # Agent Session Mesh (`agent-session-mesh`)
 
-[English](README.md) | [简体中文](README.zh-CN.md) | [Release Notes](RELEASE_NOTES.md) | [Security](SECURITY.md) | [Notice](NOTICE)
+[简体中文](README.zh-CN.md) | [Detailed Reference](README.detail.md) | [Release Notes](RELEASE_NOTES.md) | [Security](SECURITY.md) | [Notice](NOTICE) | [License](LICENSE)
 
-Zero-dependency **Swift 6.2** cross-session coordination, isolated **Git Worktree Fork-Fix** orchestration, and native **Stdio MCP Server** tooling across the **Antigravity (`agy-session-mesh`)** and **`cc-haha` (`session-mesh`)** ecosystems.
+## Overview
 
-> **Repository Evolution**: Formerly `cc-haha-session-mesh`. The `main` branch now hosts **Antigravity Session Mesh v2.0 (`agy-session-mesh`)**, while the original **`cc-haha`** implementation is preserved intact on the dedicated [`cc-haha`](https://github.com/TrustedInstaller64/agent-session-mesh/tree/cc-haha) branch (`cc-haha-v0.1.1` / `v0.1.0`). Internal Swift targets, CLI binary, and plugin identifiers remain `agy-session-mesh` for full backwards compatibility with local Antigravity installations.
+`agent-session-mesh` is a zero-dependency **Swift 6.2** (Swift 5 language mode, macOS 26) multi-session coordinator for concurrent AI coding sessions in the same Git repository. When multiple coding tasks run in parallel inside one repository, uncommitted edits can overwrite each other or interrupt the main workspace.
 
-## Ecosystem & Branch Matrix
+This tool addresses that coordination problem by discovering active peer sessions, isolating task execution in separate Git worktrees, verifying diffs before integration, and managing message delivery and branch cleanup between parent and worker conversations.
 
-| Branch | Target Ecosystem | Latest Tag | CLI / Runtime | Scope |
-| :--- | :--- | :--- | :--- | :--- |
-| **`main`** (default) | **Google Antigravity** (`agy-session-mesh`) | `v2.0.0` | `agy-session-mesh` + Native Plugin + Stdio MCP Server | Worktree peer roster, 5-mode isolated Fork-Fix, automated `code-reviewer`, direct-pipe wakeup & archive lifecycle |
-| **[`cc-haha`](https://github.com/TrustedInstaller64/agent-session-mesh/tree/cc-haha)** (archived) | **cc-haha** (`session-mesh`) | `cc-haha-v0.1.1` (`v0.1.0`) | `session-mesh` + Hooks & Skill | Same-project session discovery, context reading, native messaging & safe child-session creation |
+| Branch | Ecosystem | Latest Tag | Runtime & Compatibility |
+| :--- | :--- | :--- | :--- |
+| **`main`** (default) | **Google Antigravity** (`agy-session-mesh`) | `v2.0.0` | Provides the `agy-session-mesh` CLI, native plugin, Stdio MCP server (`mcp-serve`), and 4 lifecycle hooks. |
+| **[`cc-haha`](https://github.com/TrustedInstaller64/agent-session-mesh/tree/cc-haha)** (archived) | **cc-haha** (`session-mesh`) | `cc-haha-v0.1.1` / `v0.1.0` | Preserves the archived `cc-haha` desktop integration (`session-mesh` CLI, 5 hooks, and skill). |
+
+For backwards compatibility on `main`, the compiled binary, Swift targets, plugin identifier, and `~/.gemini/session-mesh/` runtime paths retain the `agy-session-mesh` naming used by existing Antigravity installations.
 
 ---
 
-## Key Capabilities (`main` — Antigravity v2.0)
+## How It Works
 
-1. **Worktree-Aware Peer Roster & Hook Engine**
-   Responds to `SessionStart`, `PreInvocation`, `Stop`, and `PreToolUse` hooks (`hook-start` / `hook-prompt` / `hook-stop` / `hook-guard`). Unifies all worktrees of the same Git repository via `git rev-parse --git-common-dir`, injects live `[mesh-roster]` and `[mesh-fork]` context, and enforces anti-recursion, worktree write boundaries, cross-job `jobId` ownership, and anti-polling guardrails.
-2. **Lossless Dirty-Tree Fork-Fix & 5-Mode Cluster Orchestration (`WorktreeManager`)**
-   Snapshots dirty working trees without touching the parent index or workspace (`git stash create` + untracked file replication) into isolated worktrees under `~/.gemini/session-mesh/worktrees/` on branch `fix/mesh-<jobId>`. Supports five orchestration modes via `clusterMode`:
-   - `single`: focused 1–3 file fix or scoped task (external `code-reviewer`)
-   - `team`: role-separated multi-module DAG workflow (external `code-reviewer`)
-   - `swarm`: parallel independent slice updates (external `code-reviewer`)
-   - `swarm-team`: cross-module collaborative swarm with shared board (reuses built-in `claude-verifier`)
-   - `ultracode`: high-risk core refactoring or concurrency/algorithm work (reuses built-in `claude-verifier`)
-3. **Automated `code-reviewer` Re-Review Loop & Safe Integration**
-   Runs read-only re-review with `AGY_CODE_REVIEW_NO_MCP=1` and automatically `--resume`s the same Fork session when `critical`/`major` blockers are found (up to 2 rounds). Verified work merges back via clean `git merge --no-ff`, lossless 3-way `patch` apply for dirty parent trees, or `gh` Pull Request (`--strategy pr`).
-4. **Bidirectional Direct-Pipe Messaging & Guaranteed Active Replies**
-   Combines `SendAgentMessage` and local DirectPipe to wake parent sessions whether idle or actively running. Every Fork turn guarantees an active completion/progress reply (with a `<3s` `Stop` fallback guard), paired with a mandatory Keep-or-Archive decision and one-step merge + conversation archiving (`archiveConversation: true`).
-5. **Native Stdio MCP Server (`mcp-serve`)**
-   Exposes 6 first-class tools directly to Antigravity sessions:
-   - `mesh_list_peers` — list active same-repo sessions and running Fork jobs
-   - `mesh_read_peer` — inspect peer/Fork summaries, diffs, and latest reports
-   - `mesh_fork_fix` — dispatch an isolated Git Worktree Fork-Fix job with cluster mode selection
-   - `mesh_send_peer` — send `question` / `answer` / `directive` / `sync` messages over DirectPipe
-   - `mesh_merge_fork` — integrate a verified Fork into the parent branch (`auto` / `merge` / `patch` / `pr`) and optionally archive
-   - `mesh_archive_fork` — archive completed/canceled Fork conversations individually or in bulk
+The coordinator keeps the parent workspace unchanged while a dedicated Fork branch conversation executes, verifies, and prepares changes for parent review.
 
-## CLI Quick Reference
+```mermaid
+flowchart LR
+    Main["Main Session (Parent Workspace)"] -->|"mesh_fork_fix"| Snapshot["Worktree Snapshot (fix/mesh-jobId)"]
+    Snapshot -->|"TranscriptDigest"| Fork["Fork Branch Conversation"]
+    Fork <-->|"DirectPipe Q&A and Sync"| Main
+    Fork -->|"baselineCommit..HEAD"| Gate["Verification Gate"]
+    Gate -->|"Rework within maxRounds"| Fork
+    Gate -->|"Report"| Decision["Main Review, Merge, and Archive"]
+```
+
+During `SessionStart` and `PreInvocation`, the hooks resolve the canonical repository root via `git rev-parse --git-common-dir` and inject a `[mesh-roster]` summary listing up to `8` active peer sessions within a 2-hour window and up to `4` active Fork jobs. When the parent session dispatches non-trivial work through `mesh_fork_fix`, `WorktreeManager` clones any uncommitted changes into an isolated worktree without modifying the parent working tree or index, and launches a Fork conversation seeded with parent context.
+
+While the Fork runs, the parent session stays free in the main workspace, and both conversations MAY exchange messages over DirectPipe without timer polling. Once finished edits pass the automated verification gate scoped to `baselineCommit..HEAD`, the Fork sends a completion report so the parent session can inspect the diff summary, integrate approved changes, and decide whether to retain or archive the Fork conversation.
+
+---
+
+## Fork Branch Conversations & Live Collaboration
+
+### Desktop Conversation Creation & CLI Fallback
+
+By default, when the local Antigravity Language Server is reachable and `AGY_SESSION_MESH_FORCE_CLI` is not `"1"`, the runner creates a visible Fork branch conversation titled `🌿 [Fork mf-xxxx] <title>` in the same project. It seeds that conversation with a condensed parent summary from `TranscriptDigest` (recent user goals and latest assistant conclusions, up to `1,800` characters by default).
+
+If the desktop Language Server is unreachable or `AGY_SESSION_MESH_FORCE_CLI=1` is set, the runner executes the task through the headless `agy` CLI instead. Manual cancellation in the desktop UI (`RUN_STATE_CANCELLING`) pauses the job in `needs_attention` while preserving all edits inside the isolated worktree.
+
+### Bidirectional DirectPipe Messaging
+
+During execution, the parent conversation and the Fork conversation exchange `directive`, `question`, `answer`, and `sync` messages through `mesh_send_peer`. Delivery relies on Language Server RPC (`SendAgentMessage`, falling back to `SendUserCascadeMessage`) paired with per-conversation JSONL mailboxes under `~/.gemini/session-mesh/state/pipes/`. By default, `delivery` is set to `"direct"`, which delivers messages between running steps or wakes an idle session; callers MAY also specify `"when_idle"`.
+
+When a Fork conversation encounters an ambiguity, it MAY send a `question` (`targetId: "parent"` with `jobId`) and set `waitReplySeconds` (`1` to `300` seconds; `0` by default) to pause and receive the parent conversation's `answer` within the same step. After dispatching `mesh_fork_fix` with default `wait: false`, a top-level parent session SHOULD end its turn and wait for automatic wakeup because `PreToolUse` denies `schedule` polling timers targeting active Fork jobs. If a Fork turn finishes without an explicit `sync` message, the `Stop` hook extracts the latest substantive reply from `transcript.jsonl` and forwards it to the parent conversation.
+
+### Parent-Controlled Retention & Conversation Archiving
+
+Fork conversations MUST NOT spawn nested forks, merge code, or archive themselves, because `PreToolUse` (`hook-guard`) and runtime guards deny `mesh_fork_fix`, `mesh_merge_fork`, and `mesh_archive_fork` inside Fork sessions and their subagents. After receiving any Fork reply, the parent conversation MUST explicitly decide how to handle that Fork:
+
+- **Retention**: If follow-up `directive` instructions are needed or unmerged worktree changes remain, the parent conversation SHOULD retain the Fork conversation for continued execution.
+- **One-step merge and archive**: If changes are approved and no follow-up is needed, the parent conversation MAY call `mesh_merge_fork(..., archiveConversation: true)` (or CLI `merge --archive`) to integrate code, clean up the worktree, and archive the conversation together.
+- **Standalone and batch archiving**: If no code merge is needed or jobs have already concluded, the parent conversation MAY call `mesh_archive_fork` for a single job (`jobId`, accepting `force: true` for non-terminal desktop conversations) or in batch mode (`allCompleted: true`), which cascades across `descendantConversationIds` while refusing forced archiving if background worker processes (`workerPid` or `childPid`) are still alive.
+
+---
+
+## Workspace Isolation, Execution Modes & Verification
+
+### Lossless Dirty-Tree Snapshot
+
+`WorktreeManager` prepares an isolated branch `fix/mesh-<jobId>` under `~/.gemini/session-mesh/worktrees/` before the Fork executes. It captures uncommitted tracked modifications via `git stash create`, copies untracked files up to `10 MiB` (`maxUntrackedFileSize`), and mirrors tracked deletions into a local `baselineCommit`, leaving the parent working tree and index unchanged. All diffs, verification checks, exported `.patch` files, and clean PR branches (`fix/pr-<jobId>`) are computed strictly across `baselineCommit..HEAD` so uncommitted parent edits never leak into Fork output or remote pushes.
+
+### Task Kinds, Cluster Modes & Integration
+
+Callers MAY specify `taskKind` as `review_fix` (default when `findings` are supplied, validating paths against the target repository before worktree creation), `general_fix` (default otherwise), `feature`, or `refactor`. Verification runs for up to `maxRounds` (`1` to `3`, default `2`), after which an approved job (`APPROVE`, non-blocking `COMMENT`, or `VERDICT: PASS`) prepares a local `fix/pr-<jobId>` branch and `.patch` or opens a remote PR if `autoCreatePR` is enabled (default `true`) and `gh` plus a Git remote are available. Integration via `mesh_merge_fork` supports `auto` (default), `merge`, `pr`, and `patch` strategies, while `PreToolUse` guards block Fork writes outside the assigned worktree.
+
+| `clusterMode` | Execution Pattern | Default Verification Gate |
+| :--- | :--- | :--- |
+| `single` (default) | Single-agent execution inside the isolated worktree | External `code-reviewer` |
+| `team` | Dependency-ordered multi-agent coordination | External `code-reviewer` |
+| `swarm` | Parallel independent worker execution | External `code-reviewer` |
+| `swarm-team` | Coupled cross-module agent collaboration | Built-in `claude-verifier` (`VERDICT: PASS`) |
+| `ultracode` | Five-stage workflow execution | Built-in `claude-verifier` (`VERDICT: PASS`) |
+
+### Host Extension Boundary
+
+The `single` mode executes directly within this package, whereas `team`, `swarm`, `swarm-team`, and `ultracode` instruct the Fork session to read host skills located under `~/.gemini/config/skills/`. Automated verification invokes either the external `code-reviewer` subagent (`single`, `team`, `swarm`) or evaluates `VERDICT: PASS` output from the built-in `claude-verifier` subagent (`swarm-team`, `ultracode`) configured in the host Antigravity environment. Those host skills and subagents are not bundled in this repository; if `code-reviewer` is not installed, callers MAY pass `skipExternalReview: true` to evaluate `VERDICT: PASS` completion output instead.
+
+---
+
+## MCP Tools & CLI Quick Reference
+
+### Stdio MCP Tools (`agy-session-mesh mcp-serve`)
+
+| Tool | Description |
+| :--- | :--- |
+| `mesh_list_peers` | Lists active same-repo peer sessions and project Fork jobs, including state, cluster mode, and PR status. |
+| `mesh_read_peer` | Reads a peer's `TranscriptDigest` summary or a Fork job's status, review verdict, `diffStat`, and recent DirectPipe messages. |
+| `mesh_fork_fix` | Snapshots dirty workspace state onto `fix/mesh-<jobId>` and dispatches a desktop or CLI Fork job with automated verification. |
+| `mesh_send_peer` | Exchanges `directive`, `question` (`waitReplySeconds` `0`–`300`), `answer`, or `sync` messages over DirectPipe. |
+| `mesh_merge_fork` | Integrates a verified Fork (`auto`, `merge`, `pr`, or `patch`), reclaims the worktree unless `keepWorktree` is set, and optionally archives. |
+| `mesh_archive_fork` | Archives a single Fork conversation (including `descendantConversationIds`) or batch-archives completed jobs (`allCompleted: true`). |
+
+### Primary CLI Commands
 
 ```sh
-agy-session-mesh install [--dry-run | --check] [--scope user|project]
-agy-session-mesh uninstall [--dry-run | --check] [--scope user|project]
+# Install and verify environment health
+agy-session-mesh install --scope user
 agy-session-mesh doctor
-agy-session-mesh mcp-serve
-agy-session-mesh fork-fix [--input-json <path|->] [--workspace <path>] [--goal <text>] [--task-kind <k>] [--cluster-mode <m>] [--wait]
-agy-session-mesh send [--job-id <id> | --target-id <id>] [--message <text>] [--kind <k>] [--reply-to <msgId>] [--delivery direct|when_idle] [--wait-reply <sec>]
-agy-session-mesh merge --job-id <id> [--strategy auto|merge|pr|patch] [--pr-title <t>] [--keep-worktree] [--force] [--archive]
-agy-session-mesh archive [--job-id <id> | --all-completed] [--workspace <path>] [--cid <cid>] [--force]
-agy-session-mesh cancel --job-id <id> [--archive]
-agy-session-mesh status [--job-id <id>] [--cid <cid>] [--workspace <path>] [--json]
+
+# Dispatch, message, and inspect Fork jobs
+agy-session-mesh fork-fix --workspace . --goal "..." --cluster-mode single
+agy-session-mesh send --job-id mf-xxxxxxxx --kind directive --message "..."
+agy-session-mesh status --workspace . --json
+
+# Integrate, archive, or cancel Fork jobs
+agy-session-mesh merge --job-id mf-xxxxxxxx --strategy auto --archive
+agy-session-mesh archive --all-completed
+agy-session-mesh cancel --job-id mf-xxxxxxxx --archive
 ```
 
-## Build, Test & Install
+Full parameter schemas for all `16` CLI commands and `14` environment variables are documented in [README.detail.md](README.detail.md).
 
-**Requirements**: macOS 26, Swift 6.2 toolchain, zero third-party dependencies.
+---
+
+## Installation & Documentation
+
+Building and running `agy-session-mesh` requires **macOS 26**, the **Swift 6.2** toolchain, `git`, and the `agy` CLI (`gh` CLI is optional and used only when publishing remote GitHub pull requests). The package has zero third-party Swift dependencies.
 
 ```sh
-make test
-make build
-./bin/agy-session-mesh install --scope user
-./bin/agy-session-mesh doctor
-agy plugin validate . --strict
+make test                                      # Run unit tests
+make build                                     # Build release binary to bin/agy-session-mesh
+./bin/agy-session-mesh install --scope user    # Install runtime binary and user-scoped plugin
+./bin/agy-session-mesh doctor                  # Verify toolchain, permissions, SHA-256, and stores
 ```
 
-## Using the Archived `cc-haha` Edition
-
-If you need the original `cc-haha` desktop integration (`session-mesh` v0.1.x):
+By default, `install --scope user` deploys the runtime binary and plugin bundle into `~/.gemini/config/plugins/agy-session-mesh`, while `--scope project` installs into `.agents/plugins/agy-session-mesh` inside a repository (backing up any existing plugin directory first, with `--dry-run` and `--check` supported). To inspect or build the archived `cc-haha` edition (`session-mesh`), switch to its preserved branch or release tag:
 
 ```sh
 git checkout cc-haha
-# or checkout the frozen archive tag:
 git checkout cc-haha-v0.1.1
 ```
 
-## Documentation & Legal
+### Related Documentation
 
-- Chinese documentation: [README.zh-CN.md](README.zh-CN.md)
-- Release history (`v2.0.0` & `v0.1.0`): [RELEASE_NOTES.md](RELEASE_NOTES.md)
-- Security & isolation boundaries: [SECURITY.md](SECURITY.md)
-- Interoperability & third-party notices: [NOTICE](NOTICE)
-- License: [MIT](LICENSE)
+- Detailed technical reference: [README.detail.md](README.detail.md)
+- Simplified Chinese overview and reference: [README.zh-CN.md](README.zh-CN.md) · [README.detail.zh-CN.md](README.detail.zh-CN.md)
+- Release history (`v2.0.0` and `v0.1.0`): [RELEASE_NOTES.md](RELEASE_NOTES.md)
+- Security model and `PreToolUse` guardrails: [SECURITY.md](SECURITY.md)
+- Interoperability notices and license: [NOTICE](NOTICE) · [MIT License](LICENSE)
