@@ -30,7 +30,12 @@ extension MCPTools {
         let existingIds = Set(sessions.map(\.id))
         sessions.append(contentsOf: apiSessions.filter { !existingIds.contains($0.id) && !excludedIds.contains($0.id) })
 
-        let peers = Roster.peers(from: sessions, projectRoot: projectRoot, excluding: selfId)
+        let peers = Roster.peers(
+            from: sessions,
+            projectRoot: projectRoot,
+            excluding: selfId,
+            environment: server.environment
+        )
         let forks = server.runner.store.listForProject(projectRoot: projectRoot, includeCompleted: includeDone)
         let payload: [String: Any] = [
             "projectRoot": projectRoot,
@@ -124,7 +129,15 @@ extension MCPTools {
                       !rec.sessionId.isEmpty,
                       !excludedIds.contains(rec.sessionId),
                       !isInsideWorktrees(rec.workDir),
-                      !isInsideWorktrees(rec.projectRoot) else {
+                      !isInsideWorktrees(rec.projectRoot),
+                      !WorkflowAgentFilter.isInternalWorkflowOrSubagent(
+                          conversationId: rec.sessionId,
+                          title: rec.title,
+                          lastUserInput: nil,
+                          environment: server.environment,
+                          workspacePath: rec.workDir ?? rec.projectRoot,
+                          now: now
+                      ) else {
                     return false
                 }
                 let recRoot = HookHandlers.canonicalPath(rec.projectRoot)
@@ -150,6 +163,14 @@ extension MCPTools {
                   !excludedIds.contains(sess.id),
                   !isInsideWorktrees(sess.workDir),
                   !isInsideWorktrees(sess.projectRoot),
+                  !WorkflowAgentFilter.isInternalWorkflowOrSubagent(
+                      conversationId: sess.id,
+                      title: sess.title,
+                      lastUserInput: nil,
+                      environment: server.environment,
+                      workspacePath: sess.workDir ?? sess.projectRoot ?? workspacePath,
+                      now: now
+                  ),
                   let root = sess.projectRoot else {
                 return false
             }

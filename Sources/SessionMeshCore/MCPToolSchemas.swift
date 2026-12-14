@@ -15,7 +15,7 @@ public enum MCPToolSchemas {
 
     private static let findingsFieldSchema: [String: Any] = [
         "type": "array",
-        "description": "结构化代码审查问题列表（非代码审查任务可省略）",
+        "description": "本次派发给该 Fork 的结构化代码审查问题列表（可传入全量问题交由单 Fork 处理，或按不同子任务切片分批派给多个 Fork；非代码审查任务可省略）",
         "items": [
             "type": "object",
             "properties": findingItemProperties
@@ -54,7 +54,7 @@ public enum MCPToolSchemas {
         ],
         [
             "name": "mesh_fork_fix",
-            "description": "创建无损脏树快照与隔离 Git Worktree，派生显式 Fork 会话执行审查修复或通用开发/重构（支持 single/team/swarm/swarm-team/ultracode 五模集群与验收去重），验收/异常结案后均通过双擎实时管道自动唤醒主分支。顶层主会话默认 wait:false 派发后请直接结束回合等待唤醒（严禁设 schedule timer 轮询）；若在 run_workflow 脚本内需同步拿结果请传 wait:true。",
+            "description": "创建无损脏树快照与隔离 Git Worktree，派生显式 Fork 会话执行审查修复或通用开发/重构（支持 single/team/swarm/swarm-team/ultracode 五模集群与验收去重；主会话可按子任务耦合度与文件重叠情况中立自主选择派生单个 Fork，或对不同子任务并行调用多次派生多个独立 Fork）。验收/异常结案后均通过双擎实时管道自动唤醒主分支；顶层主会话将所需的全部 Fork 派发完毕（默认 wait:false）后请直接结束回合等待唤醒（严禁设 schedule timer 轮询），在 run_workflow 脚本内需同步拿结果请传 wait:true。",
             "inputSchema": [
                 "type": "object",
                 "required": ["workspacePath"],
@@ -76,7 +76,7 @@ public enum MCPToolSchemas {
                     "maxRounds": ["type": "integer", "description": "修复与验收最大轮数（1~3，默认 2）"],
                     "autoMerge": ["type": "boolean", "description": "Fork 完成后是否自动合入主分支（默认 false，推荐交由主分支审阅后调用 mesh_merge_fork）"],
                     "autoCreatePR": ["type": "boolean", "description": "验收通过后是否自动创建远端 PR 或本地 PR 分支并唤醒主分支（默认 true）"],
-                    "wait": ["type": "boolean", "description": "是否同步阻塞等待执行完毕（默认 false：顶层主会话派发后请直接结束回合等待自动唤醒，严禁设 timer 轮询；在 run_workflow 脚本内需同步结果时请传 true）"]
+                    "wait": ["type": "boolean", "description": "是否同步阻塞等待执行完毕（默认 false：顶层主会话将所需的单个或多个 Fork 派发完毕后请直接结束回合等待自动唤醒，严禁设 timer 轮询；在 run_workflow 脚本内需同步结果时请传 true）"]
                 ]
             ]
         ],

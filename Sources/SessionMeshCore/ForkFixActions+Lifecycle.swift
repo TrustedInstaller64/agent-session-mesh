@@ -70,13 +70,15 @@ extension ForkFixRunner {
         }
         if !job.worktreePath.isEmpty {
             let repoRoot = ProjectIdentity.workingTreeRoot(for: job.workspacePath)
-            WorktreeManager.cleanupWorktree(
-                repoRoot: repoRoot,
-                worktreePath: job.worktreePath,
-                branchName: job.branchName,
-                deleteBranch: true,
-                allowedRoot: worktreesRoot
-            )
+            _ = try? WorktreeManager.withRepositoryLock(repoRoot: repoRoot, worktreesRoot: worktreesRoot) {
+                WorktreeManager.cleanupWorktree(
+                    repoRoot: repoRoot,
+                    worktreePath: job.worktreePath,
+                    branchName: job.branchName,
+                    deleteBranch: true,
+                    allowedRoot: worktreesRoot
+                )
+            }
         }
         let now = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970))
         return try store.update(jobId: jobId) {

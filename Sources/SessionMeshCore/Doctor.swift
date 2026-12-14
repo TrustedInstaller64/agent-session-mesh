@@ -144,22 +144,25 @@ public enum Doctor {
         let fm = environment.fileManager
         let pluginBinURL = environment.pluginDirectory.appendingPathComponent("bin/agy-session-mesh")
         let hooksURL = environment.pluginDirectory.appendingPathComponent("hooks.json")
+        let rulesURL = environment.pluginDirectory.appendingPathComponent("rules/AGENTS.md")
+        let skillURL = environment.pluginDirectory.appendingPathComponent("skills/session-mesh/SKILL.md")
 
         guard fm.fileExists(atPath: environment.runtimeBinaryURL.path),
               fm.fileExists(atPath: pluginBinURL.path),
-              fm.fileExists(atPath: hooksURL.path) else {
+              fm.fileExists(atPath: hooksURL.path),
+              fm.fileExists(atPath: rulesURL.path),
+              fm.fileExists(atPath: skillURL.path) else {
             return Check(name: "Artifact SHA-256", status: .warning, detail: "尚未完成完整安装，跳过漂移校验")
         }
         guard let runtimeHash = sha256File(at: environment.runtimeBinaryURL),
-              let pluginBinHash = sha256File(at: pluginBinURL),
-              let installedHooksHash = sha256File(at: hooksURL) else {
-            return Check(name: "Artifact SHA-256", status: .failure, detail: "无法计算已安装二进制或 hooks.json 的 SHA-256")
+              let pluginBinHash = sha256File(at: pluginBinURL) else {
+            return Check(name: "Artifact SHA-256", status: .failure, detail: "无法计算已安装二进制的 SHA-256")
         }
         if runtimeHash != pluginBinHash {
             return Check(
                 name: "Artifact SHA-256",
                 status: .failure,
-                detail: "运行时二进制 (\(runtimeHash.prefix(12))) 与插件二进制 (\(pluginBinHash.prefix(12))) SHA-256 漂移不一致"
+                detail: "运行时二进制 (\(runtimeHash.prefix(12))) 与插件二进制 (\(pluginBinHash.prefix(12))) SHA-256 漂移不一致，请执行 make install"
             )
         }
         if let refURL = environment.referenceBinaryURL,
@@ -172,18 +175,33 @@ public enum Doctor {
                 detail: "构建二进制 (\(refHash.prefix(12))) 与已安装二进制 (\(runtimeHash.prefix(12))) SHA-256 漂移，请执行 make install"
             )
         }
-        let expectedHooksHash = sha256Hex(Data(PluginAssets.hooksJSON.utf8))
-        if installedHooksHash != expectedHooksHash {
-            return Check(
-                name: "Artifact SHA-256",
-                status: .failure,
-                detail: "已安装 hooks.json (\(installedHooksHash.prefix(12))) 与期望 (\(expectedHooksHash.prefix(12))) SHA-256 漂移不一致"
-            )
+        let assetSpecs: [(String, URL, String)] = [
+            ("hooks.json", hooksURL, PluginAssets.hooksJSON),
+            ("rules/AGENTS.md", rulesURL, PluginAssets.rulesAgentsMarkdown),
+            ("skills/session-mesh/SKILL.md", skillURL, PluginAssets.skillMarkdown)
+        ]
+        var hashes: [String: String] = [:]
+        for (label, fileURL, expectedContent) in assetSpecs {
+            guard let installedHash = sha256File(at: fileURL) else {
+                return Check(name: "Artifact SHA-256", status: .failure, detail: "无法计算已安装 \(label) 的 SHA-256")
+            }
+            let expectedHash = sha256Hex(Data(expectedContent.utf8))
+            if installedHash != expectedHash {
+                return Check(
+                    name: "Artifact SHA-256",
+                    status: .failure,
+                    detail: "已安装 \(label) (\(installedHash.prefix(12))) 与期望 (\(expectedHash.prefix(12))) SHA-256 漂移不一致，请执行 make install"
+                )
+            }
+            hashes[label] = installedHash
         }
+        let hooksShort = hashes["hooks.json"]?.prefix(12) ?? ""
+        let rulesShort = hashes["rules/AGENTS.md"]?.prefix(12) ?? ""
+        let skillShort = hashes["skills/session-mesh/SKILL.md"]?.prefix(12) ?? ""
         return Check(
             name: "Artifact SHA-256",
             status: .pass,
-            detail: "bin=\(runtimeHash.prefix(12)) hooks=\(installedHooksHash.prefix(12))"
+            detail: "bin=\(runtimeHash.prefix(12)) hooks=\(hooksShort) rules=\(rulesShort) skill=\(skillShort)"
         )
     }
 

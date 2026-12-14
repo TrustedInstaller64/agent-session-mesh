@@ -10,7 +10,10 @@ extension WorktreeManager {
         prBody: String? = nil,
         baseBranch: String? = nil,
         keepWorktree: Bool = false,
-        patchesDir: URL? = nil
+        patchesDir: URL? = nil,
+        ghExecutable: String? = nil,
+        lockTimeout: TimeInterval = 30.0,
+        remoteTimeout: TimeInterval = defaultRemoteTimeout
     ) throws -> MergeOutcome {
         guard Redaction.isSafeIdentifier(job.jobId) else {
             throw WorktreeError.gitFailed("非法的任务标识：\(job.jobId)")
@@ -21,88 +24,119 @@ extension WorktreeManager {
         }
 
         let repoRoot = ProjectIdentity.workingTreeRoot(for: job.workspacePath)
-        let summary = try commitChangesIfNeeded(
-            in: job.worktreePath,
-            baselineCommit: job.baselineCommit,
-            jobId: job.jobId
-        )
-        guard summary.hasChanges else {
-            if !keepWorktree {
-                cleanupWorktree(repoRoot: repoRoot, worktreePath: job.worktreePath, branchName: job.branchName, deleteBranch: true)
-            }
-            return MergeOutcome(
-                state: .merged,
-                message: "Fork 分支无新增代码改动，已自动清理临时 Worktree。",
-                prUrl: nil,
-                patchPath: nil,
-                diffStat: ""
-            )
-        }
-
-        if mode == "patch" {
-            let patchData = try exportPatchData(in: job.worktreePath, baselineCommit: job.baselineCommit)
-            let patchURL = (patchesDir ?? AppPaths.patchesDirectory).appendingPathComponent("\(job.jobId).patch")
-            try AtomicFile.write(patchData, to: patchURL)
-            return MergeOutcome(
-                state: .readyToMerge,
-                message: "已导出增量补丁：\(patchURL.path)",
-                prUrl: nil,
-                patchPath: patchURL.path,
-                diffStat: summary.diffStat
-            )
-        }
+        let lockRoot = repositoryLockRoot(for: job.worktreePath)
 
         if mode == "pr" {
+            let summary: CommitSummary? = try withRepositoryLock(repoRoot: repoRoot, worktreesRoot: lockRoot, timeout: lockTimeout) {
+                let committed = try commitChangesIfNeeded(
+                    in: job.worktreePath,
+                    baselineCommit: job.baselineCommit,
+                    jobId: job.jobId
+                )
+                if !committed.hasChanges {
+                    if !keepWorktree {
+                        cleanupWorktree(repoRoot: repoRoot, worktreePath: job.worktreePath, branchName: job.branchName, deleteBranch: true, allowedRoot: lockRoot)
+                    }
+                    return nil
+                }
+                return committed
+            }
+            guard let summary else {
+                return MergeOutcome(
+                    state: .merged,
+                    message: "Fork 分支无新增代码改动，已自动清理临时 Worktree。",
+                    prUrl: nil,
+                    patchPath: nil,
+                    diffStat: ""
+                )
+            }
             return try publishPullRequest(
                 job: job,
                 repoRoot: repoRoot,
+                lockRoot: lockRoot,
                 summary: summary,
                 prTitle: prTitle,
                 prBody: prBody,
                 baseBranch: baseBranch,
-                keepWorktree: keepWorktree
+                keepWorktree: keepWorktree,
+                ghExecutable: ghExecutable,
+                lockTimeout: lockTimeout,
+                remoteTimeout: remoteTimeout
             )
         }
 
-        let mainStatus = ((try? runGit(["status", "--porcelain"], in: repoRoot)) ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let currentMainBranch = ProjectIdentity.currentBranch(in: repoRoot)
-        let canDirectMerge = !job.hadDirtyBaseline
-            && mainStatus.isEmpty
-            && currentMainBranch != nil
-            && currentMainBranch == job.baseBranch
-
-        if canDirectMerge {
-            let res = Shell.run(
-                executable: ProjectIdentity.gitExecutable,
-                arguments: ["-C", repoRoot] + commitIdentityArgs(in: repoRoot) + [
-                    "merge", "--no-ff", "--no-verify",
-                    "-m", "Merge branch '\(job.branchName)' (agy-session-mesh)",
-                    job.branchName
-                ]
+        return try withRepositoryLock(repoRoot: repoRoot, worktreesRoot: lockRoot, timeout: lockTimeout) {
+            let summary = try commitChangesIfNeeded(
+                in: job.worktreePath,
+                baselineCommit: job.baselineCommit,
+                jobId: job.jobId
             )
-            if res?.status != 0 {
-                _ = Shell.run(executable: ProjectIdentity.gitExecutable, arguments: ["-C", repoRoot, "merge", "--abort"])
-                throw WorktreeError.mergeConflict(res?.stderr.trimmingCharacters(in: .whitespacesAndNewlines) ?? "git merge 失败")
+            guard summary.hasChanges else {
+                if !keepWorktree {
+                    cleanupWorktree(repoRoot: repoRoot, worktreePath: job.worktreePath, branchName: job.branchName, deleteBranch: true, allowedRoot: lockRoot)
+                }
+                return MergeOutcome(
+                    state: .merged,
+                    message: "Fork 分支无新增代码改动，已自动清理临时 Worktree。",
+                    prUrl: nil,
+                    patchPath: nil,
+                    diffStat: ""
+                )
             }
-        } else {
-            try applyPatchSafely(job: job, repoRoot: repoRoot, mainIsClean: mainStatus.isEmpty)
-        }
 
-        if !keepWorktree {
-            cleanupWorktree(repoRoot: repoRoot, worktreePath: job.worktreePath, branchName: job.branchName, deleteBranch: true)
-            if let prBr = job.prBranch, !prBr.isEmpty, prBr != currentMainBranch {
-                _ = Shell.run(executable: ProjectIdentity.gitExecutable, arguments: ["-C", repoRoot, "branch", "-D", prBr])
+            if mode == "patch" {
+                let patchData = try exportPatchData(in: job.worktreePath, baselineCommit: job.baselineCommit)
+                let patchURL = (patchesDir ?? AppPaths.patchesDirectory).appendingPathComponent("\(job.jobId).patch")
+                try AtomicFile.write(patchData, to: patchURL)
+                return MergeOutcome(
+                    state: .readyToMerge,
+                    message: "已导出增量补丁：\(patchURL.path)",
+                    prUrl: nil,
+                    patchPath: patchURL.path,
+                    diffStat: summary.diffStat
+                )
             }
+
+            let mainStatus = ((try? runGit(["status", "--porcelain"], in: repoRoot)) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let currentMainBranch = ProjectIdentity.currentBranch(in: repoRoot)
+            let canDirectMerge = !job.hadDirtyBaseline
+                && mainStatus.isEmpty
+                && currentMainBranch != nil
+                && currentMainBranch == job.baseBranch
+
+            if canDirectMerge {
+                let res = Shell.run(
+                    executable: ProjectIdentity.gitExecutable,
+                    arguments: ["-C", repoRoot] + commitIdentityArgs(in: repoRoot) + [
+                        "merge", "--no-ff", "--no-verify",
+                        "-m", "Merge branch '\(job.branchName)' (agy-session-mesh)",
+                        job.branchName
+                    ]
+                )
+                if res?.status != 0 {
+                    _ = Shell.run(executable: ProjectIdentity.gitExecutable, arguments: ["-C", repoRoot, "merge", "--abort"])
+                    throw WorktreeError.mergeConflict(res?.stderr.trimmingCharacters(in: .whitespacesAndNewlines) ?? "git merge 失败")
+                }
+            } else {
+                try applyPatchSafely(job: job, repoRoot: repoRoot, mainIsClean: mainStatus.isEmpty)
+            }
+
+            if !keepWorktree {
+                cleanupWorktree(repoRoot: repoRoot, worktreePath: job.worktreePath, branchName: job.branchName, deleteBranch: true, allowedRoot: lockRoot)
+                if let prBr = job.prBranch, !prBr.isEmpty, prBr != currentMainBranch {
+                    _ = Shell.run(executable: ProjectIdentity.gitExecutable, arguments: ["-C", repoRoot, "branch", "-D", prBr])
+                }
+            }
+            return MergeOutcome(
+                state: .merged,
+                message: canDirectMerge ? "已干净合入主分支并回收隔离 Worktree。" : "已通过无损补丁合入主工作区并回收隔离 Worktree。",
+                prUrl: nil,
+                prBranch: job.prBranch,
+                patchPath: nil,
+                diffStat: summary.diffStat
+            )
         }
-        return MergeOutcome(
-            state: .merged,
-            message: canDirectMerge ? "已干净合入主分支并回收隔离 Worktree。" : "已通过无损补丁合入主工作区并回收隔离 Worktree。",
-            prUrl: nil,
-            prBranch: job.prBranch,
-            patchPath: nil,
-            diffStat: summary.diffStat
-        )
     }
 
     static func applyPatchSafely(job: ForkJobRecord, repoRoot: String, mainIsClean: Bool) throws {

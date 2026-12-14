@@ -289,4 +289,110 @@ struct ParentReportAndAntiPollingTests {
         """
         #expect(HookHandlers.handleGuard(try #require(HookInput(data: Data(cronRaw.utf8))), environment: [:], forkJobsURL: jobsURL) == "{\"decision\":\"allow\"}")
     }
+
+    @Test func parallelMultiForkWorktreeCreationPRPrepAndSequentialMergeSucceedWithoutGitLockRace() throws {
+        let root = try TestSandbox.makeTempDir(prefix: "multi-fork-parallel")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let repo = try TestSandbox.makeGitRepo(in: root)
+        let wtRoot = root.appendingPathComponent("worktrees", isDirectory: true)
+        let patchesDir = root.appendingPathComponent("patches", isDirectory: true)
+
+        let taskFiles = ["module_a.txt", "module_b.txt", "module_c.txt", "module_d.txt"]
+        for f in taskFiles {
+            try "initial-\(f)\n".write(to: repo.appendingPathComponent(f), atomically: true, encoding: .utf8)
+        }
+        try TestSandbox.git(["add", "-A"], in: repo)
+        try TestSandbox.git(["commit", "-m", "add independent modules"], in: repo)
+
+        // 1. 4 路并发对同一仓库执行 prepareWorktree，验证跨进程/线程排他仓库锁零 .git/index.lock 失败
+        let lock = NSLock()
+        var prepared: [String: PreparedWorktree] = [:]
+        var errors: [String] = []
+        let prepGroup = DispatchGroup()
+        let queue = DispatchQueue(label: "test.multi.fork.parallel", attributes: .concurrent)
+
+        for (idx, _) in taskFiles.enumerated() {
+            let jid = "mf-par0000\(idx)"
+            prepGroup.enter()
+            queue.async {
+                defer { prepGroup.leave() }
+                do {
+                    let wt = try WorktreeManager.prepareWorktree(jobId: jid, workspacePath: repo.path, worktreesRoot: wtRoot)
+                    lock.lock()
+                    prepared[jid] = wt
+                    lock.unlock()
+                } catch {
+                    lock.lock()
+                    errors.append("\(jid): \(error.localizedDescription)")
+                    lock.unlock()
+                }
+            }
+        }
+        prepGroup.wait()
+        #expect(errors.isEmpty)
+        #expect(prepared.count == 4)
+
+        // 2. 4 个并行 Fork 各自修改不同模块文件并并发执行 preparePullRequestOnApproval
+        var jobs: [ForkJobRecord] = []
+        let prGroup = DispatchGroup()
+        for (idx, fileName) in taskFiles.enumerated() {
+            let jid = "mf-par0000\(idx)"
+            guard let wt = prepared[jid] else { continue }
+            let targetFile = URL(fileURLWithPath: wt.worktreePath).appendingPathComponent(fileName)
+            try "fixed-by-\(jid)\n".write(to: targetFile, atomically: true, encoding: .utf8)
+
+            var job = ForkJobRecord(
+                jobId: jid,
+                parentConversationId: "main-multi-fork",
+                projectRoot: wt.projectRoot,
+                workspacePath: repo.path,
+                title: "独立修复 \(fileName)",
+                goal: "修复 \(fileName)"
+            )
+            job.worktreePath = wt.worktreePath
+            job.branchName = wt.branchName
+            job.baseCommit = wt.baseCommit
+            job.baseBranch = wt.baseBranch
+            job.baselineCommit = wt.baselineCommit
+            job.hadDirtyBaseline = wt.hadDirtyBaseline
+            jobs.append(job)
+        }
+
+        var prOutcomes: [String: MergeOutcome] = [:]
+        for job in jobs {
+            prGroup.enter()
+            queue.async {
+                defer { prGroup.leave() }
+                do {
+                    let out = try WorktreeManager.preparePullRequestOnApproval(job: job, patchesDir: patchesDir)
+                    lock.lock()
+                    prOutcomes[job.jobId] = out
+                    lock.unlock()
+                } catch {
+                    lock.lock()
+                    errors.append("pr-\(job.jobId): \(error.localizedDescription)")
+                    lock.unlock()
+                }
+            }
+        }
+        prGroup.wait()
+        #expect(errors.isEmpty)
+        #expect(prOutcomes.count == 4)
+
+        // 3. 逐一合入主分支：4 个并行 Fork 的不同文件改动全部干净合入且互不冲突
+        for var job in jobs {
+            job.prBranch = prOutcomes[job.jobId]?.prBranch
+            let merged = try WorktreeManager.mergeOrPublish(job: job, strategy: "merge", patchesDir: patchesDir)
+            #expect(merged.state == .merged)
+        }
+        for (idx, fileName) in taskFiles.enumerated() {
+            let content = try String(contentsOf: repo.appendingPathComponent(fileName), encoding: .utf8)
+            #expect(content.contains("fixed-by-mf-par0000\(idx)"))
+        }
+
+        // 4. 校验内置规则/技能资产包含中立的单/多 Fork 自主选择说明且名册上限已扩容
+        #expect(Roster.maxForks >= 8)
+        #expect(PluginAssets.rulesAgentsMarkdown.contains("单 Fork 或多 Fork 自主选择（保持中立）"))
+        #expect(PluginAssets.skillMarkdown.contains("中立自主选择派生单个 Fork 或针对不同任务并行派生多个独立 Fork"))
+    }
 }

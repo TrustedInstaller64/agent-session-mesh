@@ -94,7 +94,7 @@ public enum MCPTools {
                 return encodeEncodable(job)
             } else {
                 job = try server.runner.spawnBackgroundJob(from: req, binaryPath: server.binaryPath)
-                let notice = "已异步派发隔离 Fork 任务（\(job.jobId)）。严禁调用 schedule 设置定时器或循环调用 mesh_read_peer / mesh_list_peers 轮询进度！Fork 遇到问题或完成验收准备 PR 后将通过实时管道（SendAgentMessage + DirectPipe）自动唤醒主会话；请直接简短告知用户并立即结束当前回合等待自动唤醒（若当前处于 run_workflow 脚本内需同步拿结果，请改传 wait: true）。"
+                let notice = "已异步派发隔离 Fork 任务（\(job.jobId)）。若还有其他独立子任务需拆分至额外 Fork，可在当前回合一并完成派发；全部所需 Fork 派发完毕后，请简短告知用户并立即结束当前回合等待自动唤醒（严禁调用 schedule 设置定时器或循环调用 mesh_read_peer / mesh_list_peers 轮询进度；若当前处于 run_workflow 脚本内需同步拿结果，请改传 wait: true）。"
                 return encodeForkJobWithNotice(job, notice: notice)
             }
         } catch {
