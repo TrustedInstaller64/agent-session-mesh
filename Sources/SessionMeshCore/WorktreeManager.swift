@@ -82,89 +82,91 @@ public enum WorktreeManager {
         }
         let repoRoot = ProjectIdentity.workingTreeRoot(for: workspacePath)
         let projectRoot = ProjectIdentity.projectRoot(for: workspacePath)
-        let baseCommit = try runGit(["rev-parse", "HEAD"], in: repoRoot).trimmingCharacters(in: .whitespacesAndNewlines)
-        let baseBranch = ProjectIdentity.currentBranch(in: repoRoot)
-        let hasRemote = ProjectIdentity.hasGitRemote(in: repoRoot)
+        return try withRepositoryLock(repoRoot: repoRoot, worktreesRoot: worktreesRoot) {
+            let baseCommit = try runGit(["rev-parse", "HEAD"], in: repoRoot).trimmingCharacters(in: .whitespacesAndNewlines)
+            let baseBranch = ProjectIdentity.currentBranch(in: repoRoot)
+            let hasRemote = ProjectIdentity.hasGitRemote(in: repoRoot)
 
-        let stashSha = (try? runGit(["stash", "create"], in: repoRoot))?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let untracked = listUntrackedFiles(in: repoRoot)
-        let deletedTracked = listDeletedTrackedFiles(in: repoRoot)
+            let stashSha = (try? runGit(["stash", "create"], in: repoRoot))?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let untracked = listUntrackedFiles(in: repoRoot)
+            let deletedTracked = listDeletedTrackedFiles(in: repoRoot)
 
-        let slug = ProjectIdentity.repoSlug(for: projectRoot)
-        let branchName = "fix/mesh-\(jobId)"
-        try FileManager.default.createDirectory(
-            at: worktreesRoot,
-            withIntermediateDirectories: true,
-            attributes: [.posixPermissions: 0o700]
-        )
-        let worktreeURL = worktreesRoot.appendingPathComponent("\(slug)-\(jobId)", isDirectory: true)
-        if FileManager.default.fileExists(atPath: worktreeURL.path) {
-            cleanupWorktree(repoRoot: repoRoot, worktreePath: worktreeURL.path, branchName: branchName, deleteBranch: false, allowedRoot: worktreesRoot)
-        }
-
-        do {
-            _ = try runGit(["worktree", "add", "-b", branchName, worktreeURL.path, baseCommit], in: repoRoot)
-
-            var copiedAny = false
-            if !stashSha.isEmpty {
-                let applyIndex = Shell.run(
-                    executable: ProjectIdentity.gitExecutable,
-                    arguments: ["-C", worktreeURL.path, "stash", "apply", "--index", stashSha]
-                )
-                if applyIndex?.status != 0 {
-                    _ = try runGit(["stash", "apply", stashSha], in: worktreeURL.path)
-                }
-                copiedAny = true
-            }
-            if copyUntrackedFiles(untracked, from: repoRoot, to: worktreeURL.path) > 0 {
-                copiedAny = true
-            }
-            if removeDeletedTrackedFiles(deletedTracked, from: repoRoot, in: worktreeURL.path) > 0 {
-                copiedAny = true
+            let slug = ProjectIdentity.repoSlug(for: projectRoot)
+            let branchName = "fix/mesh-\(jobId)"
+            try FileManager.default.createDirectory(
+                at: worktreesRoot,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+            let worktreeURL = worktreesRoot.appendingPathComponent("\(slug)-\(jobId)", isDirectory: true)
+            if FileManager.default.fileExists(atPath: worktreeURL.path) {
+                cleanupWorktree(repoRoot: repoRoot, worktreePath: worktreeURL.path, branchName: branchName, deleteBranch: false, allowedRoot: worktreesRoot)
             }
 
-            var baselineCommit = baseCommit
-            let hadDirtyBaseline: Bool
-            if copiedAny {
-                let status = (try? runGit(["status", "--porcelain"], in: worktreeURL.path)) ?? ""
-                if !status.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    _ = try runGit(["add", "-A"], in: worktreeURL.path)
-                    _ = try runGit(
-                        commitIdentityArgs(in: worktreeURL.path) + [
-                            "commit", "--no-verify", "-m", "chore(mesh): working tree baseline snapshot"
-                        ],
-                        in: worktreeURL.path
+            do {
+                _ = try runGit(["worktree", "add", "-b", branchName, worktreeURL.path, baseCommit], in: repoRoot)
+
+                var copiedAny = false
+                if !stashSha.isEmpty {
+                    let applyIndex = Shell.run(
+                        executable: ProjectIdentity.gitExecutable,
+                        arguments: ["-C", worktreeURL.path, "stash", "apply", "--index", stashSha]
                     )
-                    baselineCommit = try runGit(["rev-parse", "HEAD"], in: worktreeURL.path)
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                    hadDirtyBaseline = true
+                    if applyIndex?.status != 0 {
+                        _ = try runGit(["stash", "apply", stashSha], in: worktreeURL.path)
+                    }
+                    copiedAny = true
+                }
+                if copyUntrackedFiles(untracked, from: repoRoot, to: worktreeURL.path) > 0 {
+                    copiedAny = true
+                }
+                if removeDeletedTrackedFiles(deletedTracked, from: repoRoot, in: worktreeURL.path) > 0 {
+                    copiedAny = true
+                }
+
+                var baselineCommit = baseCommit
+                let hadDirtyBaseline: Bool
+                if copiedAny {
+                    let status = (try? runGit(["status", "--porcelain"], in: worktreeURL.path)) ?? ""
+                    if !status.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        _ = try runGit(["add", "-A"], in: worktreeURL.path)
+                        _ = try runGit(
+                            commitIdentityArgs(in: worktreeURL.path) + [
+                                "commit", "--no-verify", "-m", "chore(mesh): working tree baseline snapshot"
+                            ],
+                            in: worktreeURL.path
+                        )
+                        baselineCommit = try runGit(["rev-parse", "HEAD"], in: worktreeURL.path)
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        hadDirtyBaseline = true
+                    } else {
+                        hadDirtyBaseline = false
+                    }
                 } else {
                     hadDirtyBaseline = false
                 }
-            } else {
-                hadDirtyBaseline = false
-            }
 
-            return PreparedWorktree(
-                projectRoot: projectRoot,
-                worktreePath: worktreeURL.path,
-                branchName: branchName,
-                baseCommit: baseCommit,
-                baseBranch: baseBranch,
-                baselineCommit: baselineCommit,
-                hadDirtyBaseline: hadDirtyBaseline,
-                hasRemote: hasRemote
-            )
-        } catch {
-            cleanupWorktree(
-                repoRoot: repoRoot,
-                worktreePath: worktreeURL.path,
-                branchName: branchName,
-                deleteBranch: true,
-                allowedRoot: worktreesRoot
-            )
-            throw error
+                return PreparedWorktree(
+                    projectRoot: projectRoot,
+                    worktreePath: worktreeURL.path,
+                    branchName: branchName,
+                    baseCommit: baseCommit,
+                    baseBranch: baseBranch,
+                    baselineCommit: baselineCommit,
+                    hadDirtyBaseline: hadDirtyBaseline,
+                    hasRemote: hasRemote
+                )
+            } catch {
+                cleanupWorktree(
+                    repoRoot: repoRoot,
+                    worktreePath: worktreeURL.path,
+                    branchName: branchName,
+                    deleteBranch: true,
+                    allowedRoot: worktreesRoot
+                )
+                throw error
+            }
         }
     }
 

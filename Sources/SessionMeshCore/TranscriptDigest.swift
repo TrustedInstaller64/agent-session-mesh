@@ -202,6 +202,57 @@ public enum TranscriptDigest {
         )
     }
 
+    /// 读取父会话 transcript.jsonl 尾部 256KB，提取最近一轮 USER_INPUT 之后的非空 model 字段；
+    /// 同轮若出现规划+执行两个不同模型则还原为 orchestrator:<first>+<last>，否则返回最后一条精确 ID（无本轮响应则回退尾部最近一条）。
+    public static func extractLatestModelSpec(
+        conversationId: String,
+        brainRoots: [URL] = AppPaths.brainRoots
+    ) -> String? {
+        guard let fileURL = locateTranscript(conversationId: conversationId, brainRoots: brainRoots) else { return nil }
+        return extractLatestModelSpec(from: fileURL)
+    }
+
+    public static func extractLatestModelSpec(from fileURL: URL) -> String? {
+        guard let rawText = readTailUTF8(of: fileURL) else { return nil }
+        var allModels: [String] = []
+        var turnModels: [String] = []
+        var sawUserInput = false
+        for line in rawText.split(separator: "\n", omittingEmptySubsequences: true) {
+            guard let data = line.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+            if (obj["type"] as? String) == "USER_INPUT" {
+                sawUserInput = true
+                turnModels.removeAll()
+                continue
+            }
+            guard let m = (obj["model"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !m.isEmpty, !ModelSpecResolver.isInheritKeyword(m) else { continue }
+            allModels.append(m)
+            if sawUserInput { turnModels.append(m) }
+        }
+        guard !turnModels.isEmpty else { return allModels.last }
+        var distinct: [String] = []
+        for m in turnModels where !distinct.contains(m) { distinct.append(m) }
+        if distinct.count >= 2, let first = distinct.first, let last = distinct.last, first != last {
+            if last.lowercased().hasPrefix("orchestrator:") { return last }
+            let planner = mapOrchestratorIdToPlanner(first)
+            let isLastDirectOrch = ["gemini-pro-orchestrator", "gemini-pro-orchestrator-neon", "gemini-pro-orchestrator-argon"].contains(last.lowercased())
+            if planner != last && !isLastDirectOrch {
+                return "orchestrator:\(planner)+\(last)"
+            }
+        }
+        return turnModels.last
+    }
+
+    private static func mapOrchestratorIdToPlanner(_ id: String) -> String {
+        switch id.lowercased() {
+        case "gemini-pro-orchestrator": return "gemini-4-carbon-high"
+        case "gemini-pro-orchestrator-neon": return "gemini-4-neon-high"
+        case "gemini-pro-orchestrator-argon": return "gemini-4-argon-high"
+        default: return id
+        }
+    }
+
     private static func readTailUTF8(of fileURL: URL) -> String? {
         guard let handle = try? FileHandle(forReadingFrom: fileURL) else { return nil }
         defer { try? handle.close() }

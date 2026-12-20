@@ -164,6 +164,7 @@ extension SpawnTemplate {
             return """
             \(header)
             - **Job / Fork Session**: `\(job.jobId)` (\(forkLink)) · Mode: `\(job.effectiveClusterMode.rawValue)` · State: `\(job.state.rawValue)`
+            - **Model & Thinking Level**: \(job.displayModelSummary)
             - **Verification Verdict**: `\(job.verdict ?? (isAttentionOrFailed ? "PENDING" : "APPROVE"))` (Round \(max(job.currentRound, 1))/\(job.maxRounds))
             \(prSection)\(errLine)
             - **Execution Summary**: \(fixText)
@@ -189,6 +190,7 @@ extension SpawnTemplate {
         return """
         \(zhHeader)
         - **任务与会话**：`\(job.jobId)`（Fork 会话 \(forkLink)）· 模式：`\(job.effectiveClusterMode.displayBadge)` · 状态：`\(job.state.rawValue)`
+        - **模型与思考深度**：\(job.displayModelSummary)
         - **验收/复审结论**：`\(job.verdict ?? (isAttentionOrFailed ? "未通过/待处理" : "APPROVE"))`（\(gateLabel) · 第 \(max(job.currentRound, 1))/\(job.maxRounds) 轮）
         \(prSection)\(errLine)
         - **执行总结**：\(fixText)

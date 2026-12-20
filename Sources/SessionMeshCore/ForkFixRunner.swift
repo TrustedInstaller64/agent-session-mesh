@@ -74,32 +74,23 @@ public final class ForkFixRunner {
             ? req.goal!
             : "在隔离 Git Worktree 中完成任务并通过验收。"
         let cleanedProjectId = req.projectId?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanedModelLabel = req.modelLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedSpec = ModelSpecResolver.resolve(
+            rawModel: req.model, rawThinkingLevel: req.thinkingLevel,
+            rawModelLabel: req.modelLabel, parentConversationId: req.parentConversationId, brainRoots: brainRoots
+        )
         let criteria = req.acceptanceCriteria?.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-
         var record = ForkJobRecord(
-            jobId: jobId,
-            parentConversationId: req.parentConversationId,
-            projectRoot: projectRoot,
-            workspacePath: ws,
-            title: Redaction.clean(title, maxLength: 80),
-            goal: goal,
-            note: req.note ?? "",
-            findings: items,
-            taskKind: resolvedKind,
-            clusterMode: resolvedCluster,
+            jobId: jobId, parentConversationId: req.parentConversationId, projectRoot: projectRoot, workspacePath: ws,
+            title: Redaction.clean(title, maxLength: 80), goal: goal, note: req.note ?? "", findings: items,
+            taskKind: resolvedKind, clusterMode: resolvedCluster,
             acceptanceCriteria: (criteria?.isEmpty == false) ? criteria : nil,
-            skipExternalReview: req.skipExternalReview,
-            model: normalizeModel(req.model),
-            language: req.language ?? "zh",
-            maxRounds: req.maxRounds ?? 2,
-            autoMerge: req.autoMerge ?? false,
-            autoCreatePR: req.autoCreatePR,
-            projectId: (cleanedProjectId?.isEmpty == false) ? cleanedProjectId : nil,
-            modelLabel: (cleanedModelLabel?.isEmpty == false) ? cleanedModelLabel : nil
+            skipExternalReview: req.skipExternalReview, model: resolvedSpec.model,
+            thinkingLevel: resolvedSpec.thinkingLevel, language: req.language ?? "zh",
+            maxRounds: req.maxRounds ?? 2, autoMerge: req.autoMerge ?? false, autoCreatePR: req.autoCreatePR,
+            projectId: (cleanedProjectId?.isEmpty == false) ? cleanedProjectId : nil, modelLabel: resolvedSpec.modelLabel
         )
         record.hasRemote = ProjectIdentity.hasGitRemote(in: ws)
-        record.progress = ["任务已入队（\(resolvedCluster.displayBadge)），等待创建隔离 Worktree"]
+        record.progress = ["任务已入队（\(resolvedCluster.displayBadge) · 模型与思考深度：\(record.displayModelSummary)），等待创建隔离 Worktree"]
         return try store.upsert(record)
     }
 
@@ -173,7 +164,7 @@ public final class ForkFixRunner {
                 }) {
                     job = updated
                 }
-                store.appendProgress(jobId: jobId, message: "第 \(round)/\(job.maxRounds) 轮：Fork 分支执行（\(job.effectiveClusterMode.displayBadge)）…")
+                store.appendProgress(jobId: jobId, message: "第 \(round)/\(job.maxRounds) 轮：Fork 分支执行（\(job.effectiveClusterMode.displayBadge) · \(job.displayModelSummary)）…")
 
                 let prompt = (round == 1)
                     ? SpawnTemplate.buildForkFixPrompt(job: job, parentDigest: parentDigest)

@@ -25,6 +25,8 @@ public enum HookHandlers {
         pipesDirURL: URL? = nil,
         logURL: URL = AppPaths.errorLogURL,
         endpointConfig: ConversationAPI.EndpointConfig? = nil,
+        summariesDBURL: URL? = nil,
+        teamHome: URL? = nil,
         extraSessions: (() -> [Session])? = nil
     ) -> String {
         if input.event == .preToolUse {
@@ -57,8 +59,19 @@ public enum HookHandlers {
         let workDir = input.effectiveWorkspace ?? ""
         let allJobs = ForkJobStore(fileURL: forkJobsURL).loadAll()
         let liveWorkerJobIds = Set(allJobs.filter { hasLiveExternalWorker(job: $0) }.map(\.jobId))
+        let titleCandidate = deriveTitle(input: input)
         let parentSessionId = resolveParentSessionId(input: input, sessionId: sessionId, jobs: allJobs)
-        let isSubagent = (parentSessionId != nil)
+        let isInternalAgent = WorkflowAgentFilter.isInternalWorkflowOrSubagent(
+            conversationId: sessionId,
+            title: titleCandidate,
+            lastUserInput: input.lastUserInput,
+            environment: environment,
+            summariesDBURL: summariesDBURL,
+            teamHome: teamHome,
+            workspacePath: workDir.isEmpty ? nil : workDir,
+            now: now
+        )
+        let isSubagent = (parentSessionId != nil) || isInternalAgent
         let isFork = isForkSession(
             conversationId: sessionId,
             cwd: workDir.isEmpty ? nil : workDir,
@@ -73,7 +86,6 @@ public enum HookHandlers {
         if !workDir.isEmpty {
             let projectRoot = ProjectIdentity.projectRoot(for: workDir)
             let nextState: SessionState = (input.event == .stop) ? .idle : .running
-            let titleCandidate = deriveTitle(input: input)
             records = updateRosterStore(at: rosterURL, logURL: logURL, now: now) { store in
                 if isSubagent {
                     store.removeValue(forKey: sessionId)
@@ -94,6 +106,10 @@ public enum HookHandlers {
                     lastInjectedDigest: existing?.lastInjectedDigest,
                     parentSessionId: parentSessionId ?? existing?.parentSessionId
                 )
+            }
+        } else if isSubagent, FileManager.default.fileExists(atPath: rosterURL.path) {
+            _ = updateRosterStore(at: rosterURL, logURL: logURL, now: now) { store in
+                store.removeValue(forKey: sessionId)
             }
         }
 
@@ -161,7 +177,15 @@ public enum HookHandlers {
             for ext in external where mergedById[ext.id] == nil && !excludedIds.contains(ext.id) {
                 mergedById[ext.id] = ext
             }
-            let peers = Roster.peers(from: Array(mergedById.values), projectRoot: projectRoot, excluding: sessionId, now: now)
+            let peers = Roster.peers(
+                from: Array(mergedById.values),
+                projectRoot: projectRoot,
+                excluding: sessionId,
+                now: now,
+                environment: environment,
+                summariesDBURL: summariesDBURL,
+                teamHome: teamHome
+            )
             let forks = Roster.activeForks(from: allJobs, projectRoot: projectRoot)
             let candidate = Roster.formatContext(projectRoot: projectRoot, peers: peers, forks: forks)
             if !candidate.isEmpty {

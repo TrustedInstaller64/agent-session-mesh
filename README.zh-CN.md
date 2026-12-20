@@ -39,9 +39,11 @@ flowchart LR
 
 ## Fork 分支对话与实时协同
 
-### 桌面端分支创建与 CLI 回退
+### 桌面端分支创建、模型真实继承与 CLI 回退
 
 默认情况下，当本机 Antigravity Language Server 可达且 `AGY_SESSION_MESH_FORCE_CLI` 未设为 `"1"` 时，调度器会在同一项目中创建一个标题为 `🌿 [Fork mf-xxxx] <title>` 的可见 Fork 分支对话。调度器会通过 `TranscriptDigest` 向该对话传入浓缩后的父会话上下文摘要（包含近期用户诉求与最新助手结论，默认最多 `1,800` 个字符）。
+
+启用 Fork 必须在请示选项、`mesh_fork_fix` 必填参数（`model` 与 `thinkingLevel`）与派发通报中显式标明模型与思考深度。`ModelSpecResolver` 会将官方模型 ID、家族简写、人类可读别名与思考深度（`low` / `medium` / `high` / `xhigh` / `inherit`，其中 Carbon 与 Claude 收到 `xhigh` 时自动收敛至 `high`）统一规范化为无空格的合法官方模型 ID；当传入 `model: "inherit"` 时，`TranscriptDigest.extractLatestModelSpec` 会读取父会话 `transcript.jsonl` 尾部 `256 KiB` 真实继承单模或 `orchestrator:<planner>+<executor>` 双模编排器规格（无本地轨迹时安全保底 `gemini-4-carbon-high`），彻底杜绝 `CreateConversation` 省略 `model` 字段回退服务端默认 `flash`（Hydrogen），并在派发回执、运行进度、提示词、`mesh_list_peers`、`mesh_read_peer` 与中英文结案报告全链路显式展示模型与思考深度。
 
 如果桌面端语言服务不可达或设置了 `AGY_SESSION_MESH_FORCE_CLI=1`，调度器会改用无头 `agy` CLI 执行该任务。如果用户在桌面端界面手动中止运行（`RUN_STATE_CANCELLING`），任务会停留在 `needs_attention` 状态，同时隔离 Worktree 中的修改会被完整保留。
 
@@ -91,9 +93,9 @@ Fork 分支对话禁止派生嵌套分支、自行合入代码或自行归档自
 
 | 工具名 | 说明 |
 | :--- | :--- |
-| `mesh_list_peers` | 列出同一仓库中的活跃同伴会话与项目 Fork 任务，并返回状态、集群模式与 PR 进度。 |
-| `mesh_read_peer` | 读取指定同伴的 `TranscriptDigest` 摘要，或 Fork 任务的状态、评审结论、`diffStat` 与近期 DirectPipe 消息。 |
-| `mesh_fork_fix` | 将脏工作区状态快照至 `fix/mesh-<jobId>` 分支，并派发带自动验证的桌面端或 CLI Fork 任务。 |
+| `mesh_list_peers` | 列出同一仓库中的活跃同伴会话与项目 Fork 任务，并返回状态、集群模式、模型与思考深度及 PR 进度。 |
+| `mesh_read_peer` | 读取指定同伴的 `TranscriptDigest` 摘要，或 Fork 任务的状态、模型与思考深度、评审结论、`diffStat` 与近期 DirectPipe 消息。 |
+| `mesh_fork_fix` | 将脏工作区状态快照至 `fix/mesh-<jobId>` 分支，基于必填的 `model` 与 `thinkingLevel`（支持 `inherit` 真实继承父会话模型）派发带自动验证的桌面端或 CLI Fork 任务。 |
 | `mesh_send_peer` | 通过 DirectPipe 在父会话与 Fork 会话间双向发送 `directive`、`question`（`waitReplySeconds` `0`–`300`）、`answer` 或 `sync` 消息。 |
 | `mesh_merge_fork` | 合入已通过验证的 Fork 变更（`auto`、`merge`、`pr` 或 `patch`），默认回收 Worktree，并支持按需同时归档对话。 |
 | `mesh_archive_fork` | 归档单个 Fork 分支对话（含 `descendantConversationIds`），或批量归档已结案任务（`allCompleted: true`）。 |
@@ -106,7 +108,7 @@ agy-session-mesh install --scope user
 agy-session-mesh doctor
 
 # 派发任务、双向通信与查询状态
-agy-session-mesh fork-fix --workspace . --goal "..." --cluster-mode single
+agy-session-mesh fork-fix --workspace . --goal "..." --model inherit --thinking-level inherit --cluster-mode single
 agy-session-mesh send --job-id mf-xxxxxxxx --kind directive --message "..."
 agy-session-mesh status --workspace . --json
 

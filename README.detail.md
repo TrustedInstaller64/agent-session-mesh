@@ -417,8 +417,9 @@ Creates a lossless dirty-tree snapshot and isolated Git worktree, then dispatche
   - `acceptanceCriteria` (`string[]`, optional): Acceptance checklist for `feature`/`refactor`/`general_fix`.
   - `skipExternalReview` (`boolean`, optional): Overrides automatic `clusterMode.usesBuiltInVerifier` deduplication (`true` by default for `swarm-team` and `ultracode`).
   - `findings` (`object[]`, optional): Structured findings (`id`, `severity` [`critical` | `major` | `minor`], `category`, `title`, `file`, `line`, `why`, `fix`, `confidence` [`high` | `medium`]). Validated against workspace ownership before worktree creation.
-  - `model` (`string`, optional): Model ID or `orchestrator:<planner>[+<executor>]`.
-  - `modelLabel` (`string`, optional): Display label for the selected model.
+  - `model` (`string`, **required**): Official model ID, family shorthand / human-readable name (e.g. `Gemini Carbon`, `Claude Opus 5.5`), `orchestrator:<planner>[+<executor>]`, or `"inherit"` (inherits from parent `transcript.jsonl`, falling back to `gemini-4-carbon-high` when unavailable).
+  - `thinkingLevel` (`string`, **required**, enum: `low` | `medium` | `high` | `xhigh` | `inherit`): Thinking depth (`xhigh` automatically clamps to `high` for Carbon and Claude).
+  - `modelLabel` (`string`, optional): Custom display label for the selected model.
   - `projectId` (`string`, optional): Explicit desktop Project ID.
   - `language` (`string`, optional, default `"zh"`): `"zh"` or `"en"`.
   - `maxRounds` (`integer`, optional, default `2`, clamped `1–3`): Maximum fix/verify cycles.

@@ -12,6 +12,7 @@ public struct ForkFixRequest: Codable {
     public var acceptanceCriteria: [String]?
     public var skipExternalReview: Bool?
     public var model: String?
+    public var thinkingLevel: String?
     public var language: String?
     public var maxRounds: Int?
     public var autoMerge: Bool?
@@ -31,6 +32,7 @@ public struct ForkFixRequest: Codable {
         acceptanceCriteria: [String]? = nil,
         skipExternalReview: Bool? = nil,
         model: String? = nil,
+        thinkingLevel: String? = nil,
         language: String? = "zh",
         maxRounds: Int? = 2,
         autoMerge: Bool? = false,
@@ -49,11 +51,20 @@ public struct ForkFixRequest: Codable {
         self.acceptanceCriteria = acceptanceCriteria
         self.skipExternalReview = skipExternalReview
         self.model = model
+        self.thinkingLevel = thinkingLevel
         self.language = language
         self.maxRounds = maxRounds
         self.autoMerge = autoMerge
         self.autoCreatePR = autoCreatePR
         self.projectId = projectId
         self.modelLabel = modelLabel
+    }
+
+    public var displayModelSummary: String {
+        ModelSpecResolver.formatDisplaySummary(
+            model: model,
+            thinkingLevel: thinkingLevel,
+            modelLabel: modelLabel
+        )
     }
 }

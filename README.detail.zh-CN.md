@@ -417,8 +417,9 @@ stateDiagram-v2
   - `acceptanceCriteria`（`string[]`，可选）：用于 `feature` / `refactor` / `general_fix` 的验收清单。
   - `skipExternalReview`（`boolean`，可选）：显式覆盖 `clusterMode.usesBuiltInVerifier` 的自动去重逻辑（`swarm-team` 与 `ultracode` 下默认 `true`）。
   - `findings`（`object[]`，可选）：结构化待修问题列表（`id`、`severity` [`critical` | `major` | `minor`]、`category`、`title`、`file`、`line`、`why`、`fix`、`confidence` [`high` | `medium`]）。创建 Worktree 前会逐项校验其仓库归属合法性。
-  - `model`（`string`，可选）：模型 ID 或 `orchestrator:<planner>[+<executor>]`。
-  - `modelLabel`（`string`，可选）：所选模型的展示名称。
+  - `model`（`string`，**必填**）：模型 ID、家族名称（如 `Gemini Carbon`、`Claude Opus 5.5`）、`orchestrator:<planner>[+<executor>]` 或 `"inherit"`（从父会话 `transcript.jsonl` 真实继承，无轨迹时保底 `gemini-4-carbon-high`）。
+  - `thinkingLevel`（`string`，**必填**，枚举：`low` | `medium` | `high` | `xhigh` | `inherit`）：思考深度（Carbon 与 Claude 传入 `xhigh` 自动收敛至 `high`）。
+  - `modelLabel`（`string`，可选）：所选模型的自定义展示名称。
   - `projectId`（`string`，可选）：显式指定桌面端 Project ID。
   - `language`（`string`，可选，默认 `"zh"`）：`"zh"` 或 `"en"`。
   - `maxRounds`（`integer`，可选，默认 `2`，限幅 `1–3`）：最大修复/验收循环轮数。

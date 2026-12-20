@@ -70,13 +70,15 @@ extension ForkFixRunner {
         }
         if !job.worktreePath.isEmpty {
             let repoRoot = ProjectIdentity.workingTreeRoot(for: job.workspacePath)
-            WorktreeManager.cleanupWorktree(
-                repoRoot: repoRoot,
-                worktreePath: job.worktreePath,
-                branchName: job.branchName,
-                deleteBranch: true,
-                allowedRoot: worktreesRoot
-            )
+            _ = try? WorktreeManager.withRepositoryLock(repoRoot: repoRoot, worktreesRoot: worktreesRoot) {
+                WorktreeManager.cleanupWorktree(
+                    repoRoot: repoRoot,
+                    worktreePath: job.worktreePath,
+                    branchName: job.branchName,
+                    deleteBranch: true,
+                    allowedRoot: worktreesRoot
+                )
+            }
         }
         let now = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970))
         return try store.update(jobId: jobId) {
@@ -149,23 +151,6 @@ extension ForkFixRunner {
     }
 
     public func normalizeModel(_ raw: String?) -> String? {
-        guard let raw else { return nil }
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        let lower = trimmed.lowercased()
-        let invalid: Set<String> = ["", "default", "inherit", "auto", "follow"]
-        if trimmed.isEmpty || lower == "inherit" || lower == "auto" || lower == "follow" { return nil }
-        if lower.hasPrefix("orchestrator:") {
-            let body = String(trimmed.dropFirst("orchestrator:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
-            if body.contains("+") {
-                let parts = body.split(separator: "+", maxSplits: 1, omittingEmptySubsequences: false)
-                let planner = String(parts[0]).trimmingCharacters(in: .whitespacesAndNewlines)
-                let executor = String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines)
-                if invalid.contains(planner.lowercased()) || invalid.contains(executor.lowercased()) { return nil }
-                return "orchestrator:\(planner)+\(executor)"
-            }
-            if invalid.contains(body.lowercased()) { return nil }
-            return "orchestrator:\(body)"
-        }
-        return trimmed
+        ModelSpecResolver.normalizeExplicitModel(raw)
     }
 }

@@ -30,7 +30,12 @@ extension MCPTools {
         let existingIds = Set(sessions.map(\.id))
         sessions.append(contentsOf: apiSessions.filter { !existingIds.contains($0.id) && !excludedIds.contains($0.id) })
 
-        let peers = Roster.peers(from: sessions, projectRoot: projectRoot, excluding: selfId)
+        let peers = Roster.peers(
+            from: sessions,
+            projectRoot: projectRoot,
+            excluding: selfId,
+            environment: server.environment
+        )
         let forks = server.runner.store.listForProject(projectRoot: projectRoot, includeCompleted: includeDone)
         let payload: [String: Any] = [
             "projectRoot": projectRoot,
@@ -45,6 +50,9 @@ extension MCPTools {
                     "state": $0.state.rawValue,
                     "taskKind": $0.effectiveTaskKind.rawValue,
                     "clusterMode": $0.effectiveClusterMode.rawValue,
+                    "model": $0.model ?? "",
+                    "thinkingLevel": $0.thinkingLevel ?? ModelSpecResolver.inferThinkingLevelString(from: $0.model) ?? "",
+                    "modelSummary": $0.displayModelSummary,
                     "branchName": $0.branchName,
                     "prBranch": $0.prBranch ?? "",
                     "round": "\($0.currentRound)/\($0.maxRounds)",
@@ -76,6 +84,7 @@ extension MCPTools {
             let text = """
             [Fork 回执] jobId=\(job.jobId) state=\(job.state.rawValue) mode=\(job.effectiveClusterMode.displayBadge) branch=\(job.branchName) round=\(job.currentRound)/\(job.maxRounds) verdict=\(job.verdict ?? "-")
             标题：\(job.title)
+            模型与思考深度：\(job.displayModelSummary)
             修改文件：\(job.changedFiles.joined(separator: ", "))
             Diff 统计：\(job.diffStat.isEmpty ? "(暂无)" : job.diffStat)
             执行摘要：\(Redaction.sanitizeMultilineTail(job.fixSummary, maxLength: 700))
@@ -124,7 +133,15 @@ extension MCPTools {
                       !rec.sessionId.isEmpty,
                       !excludedIds.contains(rec.sessionId),
                       !isInsideWorktrees(rec.workDir),
-                      !isInsideWorktrees(rec.projectRoot) else {
+                      !isInsideWorktrees(rec.projectRoot),
+                      !WorkflowAgentFilter.isInternalWorkflowOrSubagent(
+                          conversationId: rec.sessionId,
+                          title: rec.title,
+                          lastUserInput: nil,
+                          environment: server.environment,
+                          workspacePath: rec.workDir ?? rec.projectRoot,
+                          now: now
+                      ) else {
                     return false
                 }
                 let recRoot = HookHandlers.canonicalPath(rec.projectRoot)
@@ -150,6 +167,14 @@ extension MCPTools {
                   !excludedIds.contains(sess.id),
                   !isInsideWorktrees(sess.workDir),
                   !isInsideWorktrees(sess.projectRoot),
+                  !WorkflowAgentFilter.isInternalWorkflowOrSubagent(
+                      conversationId: sess.id,
+                      title: sess.title,
+                      lastUserInput: nil,
+                      environment: server.environment,
+                      workspacePath: sess.workDir ?? sess.projectRoot ?? workspacePath,
+                      now: now
+                  ),
                   let root = sess.projectRoot else {
                 return false
             }

@@ -41,6 +41,7 @@ struct ExplicitCancellingAndLegacyTests {
         #expect(decoded.count == 1)
         #expect(decoded[0].projectId == nil)
         #expect(decoded[0].executionMode == nil)
+        #expect(decoded[0].thinkingLevel == nil)
         #expect(decoded[0].modelLabel == nil)
         #expect(decoded[0].childPid == nil)
         #expect(decoded[0].conversationArchived == nil)

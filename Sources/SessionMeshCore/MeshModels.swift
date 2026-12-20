@@ -119,6 +119,7 @@ public struct ForkJobRecord: Codable, Equatable {
     public var skipExternalReview: Bool?
     public var descendantConversationIds: [String]?
     public var model: String?
+    public var thinkingLevel: String?
     public var modelLabel: String?
     public var language: String
     public var maxRounds: Int
@@ -162,6 +163,7 @@ public struct ForkJobRecord: Codable, Equatable {
         acceptanceCriteria: [String]? = nil,
         skipExternalReview: Bool? = nil,
         model: String? = nil,
+        thinkingLevel: String? = nil,
         language: String = "zh",
         maxRounds: Int = 2,
         autoMerge: Bool = false,
@@ -196,6 +198,7 @@ public struct ForkJobRecord: Codable, Equatable {
         self.skipExternalReview = skipExternalReview
         self.descendantConversationIds = nil
         self.model = model
+        self.thinkingLevel = thinkingLevel
         self.modelLabel = modelLabel
         self.language = language
         self.maxRounds = max(1, min(maxRounds, 3))
@@ -244,5 +247,13 @@ public struct ForkJobRecord: Codable, Equatable {
 
     public var shouldAutoCreatePR: Bool {
         autoCreatePR ?? true
+    }
+
+    public var displayModelSummary: String {
+        ModelSpecResolver.formatDisplaySummary(
+            model: model,
+            thinkingLevel: thinkingLevel,
+            modelLabel: modelLabel
+        )
     }
 }
