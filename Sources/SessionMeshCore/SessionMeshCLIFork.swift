@@ -14,6 +14,7 @@ extension SessionMeshCLI {
         }
         let flags = parseFlags(args)
         let wait = flags.booleans.contains("wait")
+        let cliThinkingLevel = flags.values["thinking-level"] ?? flags.values["effort"]
         var req: ForkFixRequest
         if let inputPath = flags.values["input-json"] {
             let data: Data
@@ -31,6 +32,9 @@ extension SessionMeshCLI {
                 return 1
             }
             req = decoded
+            if let m = flags.values["model"] { req.model = m }
+            if let t = cliThinkingLevel { req.thinkingLevel = t }
+            if let ml = flags.values["model-label"] { req.modelLabel = ml }
         } else {
             let ws = flags.values["workspace"] ?? cwd
             req = ForkFixRequest(
@@ -42,6 +46,7 @@ extension SessionMeshCLI {
                 taskKind: flags.values["task-kind"].flatMap(ForkTaskKind.init(rawValue:)),
                 clusterMode: flags.values["cluster-mode"].flatMap(ForkClusterMode.init(rawValue:)),
                 model: flags.values["model"],
+                thinkingLevel: cliThinkingLevel,
                 language: flags.values["language"] ?? "zh",
                 maxRounds: flags.values["max-rounds"].flatMap(Int.init) ?? 2,
                 autoMerge: flags.booleans.contains("auto-merge"),

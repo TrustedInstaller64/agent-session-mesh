@@ -39,9 +39,11 @@ While the Fork runs, the parent session stays free in the main workspace, and bo
 
 ## Fork Branch Conversations & Live Collaboration
 
-### Desktop Conversation Creation & CLI Fallback
+### Desktop Conversation Creation, True Model Inheritance & CLI Fallback
 
 By default, when the local Antigravity Language Server is reachable and `AGY_SESSION_MESH_FORCE_CLI` is not `"1"`, the runner creates a visible Fork branch conversation titled `🌿 [Fork mf-xxxx] <title>` in the same project. It seeds that conversation with a condensed parent summary from `TranscriptDigest` (recent user goals and latest assistant conclusions, up to `1,800` characters by default).
+
+Enabling a Fork MUST explicitly specify the model and thinking level in user confirmation prompts, `mesh_fork_fix` required parameters (`model` and `thinkingLevel`), and dispatch notifications. `ModelSpecResolver` normalizes official model IDs, family shorthands, human-readable display names, and thinking levels (`low` / `medium` / `high` / `xhigh` / `inherit`, automatically clamping `xhigh` to `high` for Carbon and Claude) into valid space-free official IDs. Passing `model: "inherit"` invokes `TranscriptDigest.extractLatestModelSpec` over the trailing `256 KiB` of the parent's `transcript.jsonl` to inherit single-model or dual-model `orchestrator:<planner>+<executor>` specs (safely falling back to `gemini-4-carbon-high` when no local transcript exists)—preventing `CreateConversation` from omitting `model` and falling back to the server default `flash` (Hydrogen)—while surfacing the resolved model and thinking level across dispatch notices, progress logs, prompts, `mesh_list_peers`, `mesh_read_peer`, and completion reports.
 
 If the desktop Language Server is unreachable or `AGY_SESSION_MESH_FORCE_CLI=1` is set, the runner executes the task through the headless `agy` CLI instead. Manual cancellation in the desktop UI (`RUN_STATE_CANCELLING`) pauses the job in `needs_attention` while preserving all edits inside the isolated worktree.
 
@@ -91,9 +93,9 @@ The `single` mode executes directly within this package, whereas `team`, `swarm`
 
 | Tool | Description |
 | :--- | :--- |
-| `mesh_list_peers` | Lists active same-repo peer sessions and project Fork jobs, including state, cluster mode, and PR status. |
-| `mesh_read_peer` | Reads a peer's `TranscriptDigest` summary or a Fork job's status, review verdict, `diffStat`, and recent DirectPipe messages. |
-| `mesh_fork_fix` | Snapshots dirty workspace state onto `fix/mesh-<jobId>` and dispatches a desktop or CLI Fork job with automated verification. |
+| `mesh_list_peers` | Lists active same-repo peer sessions and project Fork jobs, including state, cluster mode, model & thinking level, and PR status. |
+| `mesh_read_peer` | Reads a peer's `TranscriptDigest` summary or a Fork job's status, model & thinking level, review verdict, `diffStat`, and recent DirectPipe messages. |
+| `mesh_fork_fix` | Snapshots dirty workspace state onto `fix/mesh-<jobId>` and dispatches a desktop or CLI Fork job with required `model` and `thinkingLevel` (`inherit` supported) and automated verification. |
 | `mesh_send_peer` | Exchanges `directive`, `question` (`waitReplySeconds` `0`–`300`), `answer`, or `sync` messages over DirectPipe. |
 | `mesh_merge_fork` | Integrates a verified Fork (`auto`, `merge`, `pr`, or `patch`), reclaims the worktree unless `keepWorktree` is set, and optionally archives. |
 | `mesh_archive_fork` | Archives a single Fork conversation (including `descendantConversationIds`) or batch-archives completed jobs (`allCompleted: true`). |
@@ -106,7 +108,7 @@ agy-session-mesh install --scope user
 agy-session-mesh doctor
 
 # Dispatch, message, and inspect Fork jobs
-agy-session-mesh fork-fix --workspace . --goal "..." --cluster-mode single
+agy-session-mesh fork-fix --workspace . --goal "..." --model inherit --thinking-level inherit --cluster-mode single
 agy-session-mesh send --job-id mf-xxxxxxxx --kind directive --message "..."
 agy-session-mesh status --workspace . --json
 

@@ -22,7 +22,9 @@ public enum SpawnTemplate {
         }
 
         return """
-        # 目标（\(job.effectiveTaskKind.displayTitle) · 模式：\(job.effectiveClusterMode.displayBadge)）
+        # 目标（\(job.effectiveTaskKind.displayTitle) · 模式：\(job.effectiveClusterMode.displayBadge) · 模型与思考深度：\(job.displayModelSummary)）
+        - **执行模型与思考深度**：\(job.displayModelSummary)
+
         \(job.goal)
 
         # 背景（继承自主会话）

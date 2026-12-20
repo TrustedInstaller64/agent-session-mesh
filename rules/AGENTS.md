@@ -10,9 +10,9 @@
 - **单 Fork 或多 Fork 自主选择（保持中立）**：主分支可根据子任务耦合度与文件改动重叠面，自行选择派生**单个 Fork** 统一处理（可按需启用内部集群），或针对不同独立子任务并行调用多次 `mesh_fork_fix` 派生**多个独立 Fork** 分别修复并在回报后逐一合入（无预设偏好）。
 - *豁免*：纯问答/只读分析、单文件几行微调、或用户明确要求直接在主分支改。
 
-命中时先用 **1 次 `ask_question`** 请求确认，选项包含：
-1. `(Recommended) 派生隔离 Fork 分支执行（<单 Fork 或多路并行 Fork 方案与推荐模式>）`
-2. `派生隔离 Fork 分支（调整单/多 Fork 拆分粒度或集群模式）`
+命中时先用 **1 次 `ask_question`** 请求确认（启用 Fork 必须在请示选项、`mesh_fork_fix` 必填参数与派发通报中显式标明模型与思考深度），选项包含：
+1. `(Recommended) 派生隔离 Fork 分支执行（<单 Fork 或多路并行 Fork 方案 + 推荐集群模式 + 模型与思考深度，如 model=inherit, thinkingLevel=inherit>）`
+2. `派生隔离 Fork 分支（调整单/多 Fork 拆分粒度、集群模式或指定其他模型与思考深度）`
 3. `不派生 Fork，直接在当前主分支执行`
 
 ## 2. 五模集群选型矩阵（传入 `mesh_fork_fix.clusterMode`）
@@ -24,6 +24,7 @@
 
 ## 3. 双向实时管道智能分级自治与反轮询纪律
 Fork 向主分支发送 `question` / `sync` 时，应传入 `targetId: "parent", jobId: "<jobId>"` 以精确定位所属任务并防止跨任务串线。
+- **模型与思考深度必填及派发通报**：调用 `mesh_fork_fix` 时必须显式传入非空的 `model`（传 `"inherit"` 自动从父会话 `transcript.jsonl` 真实继承单模或双模编排器规格，无轨迹时安全保底 `gemini-4-carbon-high`，彻底杜绝省略 `model` 回退默认 `flash`/Hydrogen；或传官方模型 ID、家族名称及 `orchestrator:<planner>[+<executor>]`）与 `thinkingLevel`（`low`/`medium`/`high`/`xhigh`/`inherit`，Carbon/Claude 传 `xhigh` 自动收敛至 `high`），并在派发后向用户显式通报所启用 Fork 的模型与思考深度。
 - **严禁 Timer 轮询**：顶层主分支完成所需的单个或多个 `mesh_fork_fix` 异步派发（默认 `wait: false`，建议一并传自身 `parentConversationId`）后，**必须立即结束当前回合等待自动唤醒**，严禁调用 `schedule` 设置定时器反复读取 `mesh_read_peer` / `mesh_list_peers`（`PreToolUse` Guard 会直接拦截轮询定时器）。若在 `run_workflow` 工作流脚本内需要同步等待 Fork 结案再进入下一阶段，应直接传 `wait: true`。
 - **主分支收到 `[⚡ MESH-DIRECT-PIPE ... kind=question]` 自动唤醒时**：
   - **Tier 1（直接秒回）**：代码库既有架构、接口签名、命名约定、测试命令等可查证技术事实 -> 立即核实并调用 `mesh_send_peer(targetId: jobId, kind: "answer", replyTo: msgId, message: "...")` 秒回 Fork，不打扰用户；

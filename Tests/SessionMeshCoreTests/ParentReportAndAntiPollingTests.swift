@@ -51,6 +51,8 @@ struct ParentReportAndAntiPollingTests {
                 "arguments": [
                     "workspacePath": repo.path,
                     "goal": "验证自动推断主会话与反轮询提示",
+                    "model": "inherit",
+                    "thinkingLevel": "inherit",
                     "wait": false
                 ]
             ]

@@ -27,39 +27,7 @@ public enum ConversationAPI {
     }
 
     public static func resolveDesktopModelId(from spec: String?) -> String? {
-        guard let spec else { return nil }
-        let trimmed = spec.trimmingCharacters(in: .whitespacesAndNewlines)
-        let lower = trimmed.lowercased()
-        if trimmed.isEmpty || lower == "inherit" || lower == "auto" || lower == "follow" || lower == "orchestrator:default" {
-            return nil
-        }
-        if lower.hasPrefix("orchestrator:") {
-            let body = String(trimmed.dropFirst("orchestrator:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
-            let invalid: Set<String> = ["", "default", "inherit", "auto", "follow"]
-            if body.contains("+") {
-                let parts = body.split(separator: "+", maxSplits: 1, omittingEmptySubsequences: false)
-                let planner = String(parts[0]).trimmingCharacters(in: .whitespacesAndNewlines)
-                let executor = String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines)
-                if invalid.contains(planner.lowercased()) || invalid.contains(executor.lowercased()) {
-                    return nil
-                }
-                let execLower = executor.lowercased()
-                if execLower.contains("neon") || execLower.contains("hydrogen") { return "gemini-pro-orchestrator-neon" }
-                if execLower.contains("argon") { return "gemini-pro-orchestrator-argon" }
-                if execLower.contains("carbon") { return "gemini-pro-orchestrator" }
-                return "gemini-pro-orchestrator-neon"
-            }
-            let planner = body
-            let plannerLower = planner.lowercased()
-            if invalid.contains(plannerLower) {
-                return nil
-            }
-            if plannerLower.contains("neon") { return "gemini-pro-orchestrator-neon" }
-            if plannerLower.contains("carbon") { return "gemini-pro-orchestrator" }
-            if plannerLower.contains("argon") { return "gemini-pro-orchestrator-argon" }
-            return planner
-        }
-        return trimmed
+        ModelSpecResolver.resolveDesktopModelId(from: spec)
     }
 
     public static func getConversation(

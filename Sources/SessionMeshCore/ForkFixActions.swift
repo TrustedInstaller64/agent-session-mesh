@@ -17,10 +17,22 @@ extension ForkFixRunner {
         let prompt = SpawnTemplate.buildForkFixPrompt(job: job, parentDigest: parentDigest)
         let title = "🌿 [Fork \(job.jobId)] \(job.title)"
         let tags = ["session-mesh", "fork-fix", "job:\(job.jobId)", "cluster:\(job.effectiveClusterMode.rawValue)"]
+        let effectiveModel: String = {
+            if let existing = job.model, ConversationAPI.resolveDesktopModelId(from: existing) != nil {
+                return existing
+            }
+            return ModelSpecResolver.resolve(
+                rawModel: job.model,
+                rawThinkingLevel: job.thinkingLevel,
+                rawModelLabel: job.modelLabel,
+                parentConversationId: job.parentConversationId,
+                brainRoots: brainRoots
+            ).model
+        }()
         guard let forkCid = ConversationAPI.createConversation(
             title: title,
             projectId: resolvedProj,
-            model: job.model,
+            model: effectiveModel,
             tags: tags,
             promptText: prompt,
             config: lsConfig
@@ -40,7 +52,7 @@ extension ForkFixRunner {
         }
         store.appendProgress(
             jobId: job.jobId,
-            message: "已在桌面端创建显式 Fork 会话（\(forkCid.prefix(8)) · \(job.effectiveClusterMode.displayBadge)），可随时打开查看或实时管道沟通"
+            message: "已在桌面端创建显式 Fork 会话（\(forkCid.prefix(8)) · \(job.effectiveClusterMode.displayBadge) · \(job.displayModelSummary)），可随时打开查看或实时管道沟通"
         )
 
         var waitAfter: Date? = nil

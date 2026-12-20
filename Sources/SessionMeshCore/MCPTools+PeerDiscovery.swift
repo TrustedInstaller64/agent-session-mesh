@@ -50,6 +50,9 @@ extension MCPTools {
                     "state": $0.state.rawValue,
                     "taskKind": $0.effectiveTaskKind.rawValue,
                     "clusterMode": $0.effectiveClusterMode.rawValue,
+                    "model": $0.model ?? "",
+                    "thinkingLevel": $0.thinkingLevel ?? ModelSpecResolver.inferThinkingLevelString(from: $0.model) ?? "",
+                    "modelSummary": $0.displayModelSummary,
                     "branchName": $0.branchName,
                     "prBranch": $0.prBranch ?? "",
                     "round": "\($0.currentRound)/\($0.maxRounds)",
@@ -81,6 +84,7 @@ extension MCPTools {
             let text = """
             [Fork 回执] jobId=\(job.jobId) state=\(job.state.rawValue) mode=\(job.effectiveClusterMode.displayBadge) branch=\(job.branchName) round=\(job.currentRound)/\(job.maxRounds) verdict=\(job.verdict ?? "-")
             标题：\(job.title)
+            模型与思考深度：\(job.displayModelSummary)
             修改文件：\(job.changedFiles.joined(separator: ", "))
             Diff 统计：\(job.diffStat.isEmpty ? "(暂无)" : job.diffStat)
             执行摘要：\(Redaction.sanitizeMultilineTail(job.fixSummary, maxLength: 700))

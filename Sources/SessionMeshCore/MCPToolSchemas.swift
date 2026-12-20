@@ -31,7 +31,7 @@ public enum MCPToolSchemas {
     public static let definitions: [[String: Any]] = [
         [
             "name": "mesh_list_peers",
-            "description": "列出当前项目内活跃的同仓库会话（Peer）与 Fork 分支任务状态（含集群模式与 PR 进度）。",
+            "description": "列出当前项目内活跃的同仓库会话（Peer）与 Fork 分支任务状态（含集群模式、模型与思考深度及 PR 进度）。",
             "inputSchema": [
                 "type": "object",
                 "properties": [
@@ -42,7 +42,7 @@ public enum MCPToolSchemas {
         ],
         [
             "name": "mesh_read_peer",
-            "description": "只读获取指定同项目 Peer 会话最新摘要，或指定 Fork 任务（jobId）的执行总结、复审/验收结论、Diff 统计与最近双向管道消息。",
+            "description": "只读获取指定同项目 Peer 会话最新摘要，或指定 Fork 任务（jobId）的模型与思考深度、执行总结、复审/验收结论、Diff 统计与最近双向管道消息。",
             "inputSchema": [
                 "type": "object",
                 "required": ["targetId"],
@@ -57,10 +57,10 @@ public enum MCPToolSchemas {
             "description": "创建无损脏树快照与隔离 Git Worktree，派生显式 Fork 会话执行审查修复或通用开发/重构（支持 single/team/swarm/swarm-team/ultracode 五模集群与验收去重；主会话可按子任务耦合度与文件重叠情况中立自主选择派生单个 Fork，或对不同子任务并行调用多次派生多个独立 Fork）。验收/异常结案后均通过双擎实时管道自动唤醒主分支；顶层主会话将所需的全部 Fork 派发完毕（默认 wait:false）后请直接结束回合等待唤醒（严禁设 schedule timer 轮询），在 run_workflow 脚本内需同步拿结果请传 wait:true。",
             "inputSchema": [
                 "type": "object",
-                "required": ["workspacePath"],
+                "required": ["workspacePath", "model", "thinkingLevel"],
                 "properties": [
                     "workspacePath": ["type": "string", "description": "目标 Git 仓库工作区路径"],
-                    "parentConversationId": ["type": "string", "description": "主会话 Conversation ID（强烈建议传入自身会话 ID 以确保完成时精确唤醒主会话；省略时将自动从活跃名册推断）"],
+                    "parentConversationId": ["type": "string", "description": "主会话 Conversation ID（强烈建议传入自身会话 ID 以确保模型继承与完成唤醒精确命中主会话；省略时将自动从活跃名册推断）"],
                     "title": ["type": "string", "description": "任务标题"],
                     "goal": ["type": "string", "description": "任务目标描述"],
                     "note": ["type": "string", "description": "补充要求或约束"],
@@ -69,8 +69,9 @@ public enum MCPToolSchemas {
                     "acceptanceCriteria": acceptanceFieldSchema,
                     "skipExternalReview": ["type": "boolean", "description": "是否跳过外部 code-reviewer（未传时按 clusterMode 自动推导）"],
                     "findings": findingsFieldSchema,
-                    "model": ["type": "string", "description": "可选模型 ID 或 orchestrator:<planner> 规格"],
-                    "modelLabel": ["type": "string", "description": "可选模型显示名称"],
+                    "model": ["type": "string", "description": "必填模型规格：传 \"inherit\" 从父会话 transcript.jsonl 真实继承单模/双模编排器模型（无轨迹时安全保底 gemini-4-carbon-high，杜绝省略 model 回退默认 flash/Hydrogen），或传官方模型 ID、家族名称（如 Gemini Carbon、Claude Opus 5.5）或 orchestrator:<planner>[+<executor>]"],
+                    "thinkingLevel": ["type": "string", "enum": ["low", "medium", "high", "xhigh", "inherit"], "description": "必填思考深度：low / medium / high / xhigh / inherit（Carbon 与 Claude 传 xhigh 自动收敛至 high；传 inherit 自动继承模型内嵌档位或父会话真实思考深度）"],
+                    "modelLabel": ["type": "string", "description": "可选自定义模型显示名称"],
                     "projectId": ["type": "string", "description": "可选桌面端项目 ID"],
                     "language": ["type": "string", "description": "语言 zh 或 en（默认 zh）"],
                     "maxRounds": ["type": "integer", "description": "修复与验收最大轮数（1~3，默认 2）"],

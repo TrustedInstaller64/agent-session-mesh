@@ -43,7 +43,16 @@ struct MCPAndInstallerTests {
         // 3. mesh_fork_fix (wait: true) -> mesh_read_peer -> mesh_merge_fork
         let forkResp = server.handleMessage([
             "jsonrpc": "2.0", "id": 3, "method": "tools/call",
-            "params": ["name": "mesh_fork_fix", "arguments": ["workspacePath": repo.path, "goal": "fix", "wait": true]]
+            "params": [
+                "name": "mesh_fork_fix",
+                "arguments": [
+                    "workspacePath": repo.path,
+                    "goal": "fix",
+                    "model": "gemini-4-carbon-high",
+                    "thinkingLevel": "high",
+                    "wait": true
+                ]
+            ]
         ])
         let forkText = (((forkResp?["result"] as? [String: Any])?["content"] as? [[String: Any]])?.first?["text"] as? String) ?? ""
         let decodedJob = try MeshJSON.makeDecoder().decode(ForkJobRecord.self, from: Data(forkText.utf8))

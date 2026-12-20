@@ -7,7 +7,7 @@ public enum SessionMeshCLI {
       agy-session-mesh uninstall [--dry-run | --check] [--scope user|project]
       agy-session-mesh doctor
       agy-session-mesh mcp-serve
-      agy-session-mesh fork-fix [--input-json <path|->] [--workspace <path>] [--goal <text>] [--task-kind <k>] [--cluster-mode <m>] [--wait]
+      agy-session-mesh fork-fix [--input-json <path|->] [--workspace <path>] [--goal <text>] [--model <spec>] [--thinking-level <level>] [--task-kind <k>] [--cluster-mode <m>] [--wait]
       agy-session-mesh run-job --job-id <id>
       agy-session-mesh send [--job-id <id> | --target-id <id>] [--message <text>] [--kind <k>] [--reply-to <msgId>] [--delivery direct|when_idle] [--wait-reply <sec>] [--no-review] [--monitor-only]
       agy-session-mesh merge --job-id <id> [--strategy auto|merge|pr|patch] [--pr-title <t>] [--keep-worktree] [--force] [--archive]
