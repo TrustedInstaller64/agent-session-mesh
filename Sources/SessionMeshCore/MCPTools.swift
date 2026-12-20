@@ -46,9 +46,9 @@ public enum MCPTools {
             )
         }
         guard let rawThinkingLevel = (args["thinkingLevel"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !rawThinkingLevel.isEmpty else {
+              ModelSpecResolver.isValidThinkingLevelInput(rawThinkingLevel) else {
             return ExecutionOutcome(
-                text: "缺少必需参数 thinkingLevel（启用 Fork 必须显式指定思考深度：low / medium / high / xhigh 或 \"inherit\"）",
+                text: "缺少或非法的必需参数 thinkingLevel（启用 Fork 必须显式指定思考深度：low / medium / high / xhigh 或 \"inherit\"）",
                 isError: true
             )
         }

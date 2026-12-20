@@ -2,6 +2,7 @@ import Foundation
 import Testing
 @testable import SessionMeshCore
 
+@Suite(.serialized)
 struct ModelSpecAndThinkingLevelTests {
     @Test func mcpSchemaAndHandleForkFixEnforceRequiredModelAndThinkingLevel() throws {
         let root = try TestSandbox.makeTempDir(prefix: "mcp-model-req")
@@ -54,17 +55,19 @@ struct ModelSpecAndThinkingLevelTests {
         let res2 = try #require(missingThinkingResp?["result"] as? [String: Any])
         #expect((res2["isError"] as? Bool) == true)
         let txt2 = ((res2["content"] as? [[String: Any]])?.first?["text"] as? String) ?? ""
-        #expect(txt2.contains("缺少必需参数 thinkingLevel"))
+        #expect(txt2.contains("thinkingLevel"))
 
-        // 3. 空白字符串同样拦截
-        let blankResp = server.handleMessage([
-            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
-            "params": [
-                "name": "mesh_fork_fix",
-                "arguments": ["workspacePath": repo.path, "model": "gemini-4-carbon-high", "thinkingLevel": "   "]
-            ]
-        ])
-        #expect(((blankResp?["result"] as? [String: Any])?["isError"] as? Bool) == true)
+        // 3. 空白或非法枚举字符串同样拦截
+        for badThinking in ["   ", "invalid-depth-xyz"] {
+            let badResp = server.handleMessage([
+                "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                "params": [
+                    "name": "mesh_fork_fix",
+                    "arguments": ["workspacePath": repo.path, "model": "gemini-4-carbon-high", "thinkingLevel": badThinking]
+                ]
+            ])
+            #expect(((badResp?["result"] as? [String: Any])?["isError"] as? Bool) == true)
+        }
     }
 
     @Test func humanReadableAliasesShouhandSynthesisXHighClampingAndNonEmptyCreateConversationPayload() throws {

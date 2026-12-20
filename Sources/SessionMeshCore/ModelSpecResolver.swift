@@ -1,11 +1,7 @@
 import Foundation
 
 public enum ThinkingLevel: String, Codable, Equatable, CaseIterable {
-    case low = "low"
-    case medium = "medium"
-    case high = "high"
-    case xhigh = "xhigh"
-
+    case low = "low", medium = "medium", high = "high", xhigh = "xhigh"
     public var displayLabel: String {
         switch self {
         case .low: return "Low"
@@ -23,13 +19,7 @@ public struct ResolvedModelSpec: Equatable {
     public let modelLabel: String
     public let inheritedFromParent: Bool
 
-    public init(
-        model: String,
-        desktopModelId: String,
-        thinkingLevel: String,
-        modelLabel: String,
-        inheritedFromParent: Bool = false
-    ) {
+    public init(model: String, desktopModelId: String, thinkingLevel: String, modelLabel: String, inheritedFromParent: Bool = false) {
         self.model = model
         self.desktopModelId = desktopModelId
         self.thinkingLevel = thinkingLevel
@@ -65,23 +55,21 @@ public enum ModelSpecResolver {
 
     private static func matchFamily(_ slug: String) -> FamilyDescriptor? {
         switch slug {
-        case "neon", "gemini-neon", "gemini-4-neon":
-            return FamilyDescriptor(idPrefix: "gemini-4-neon", labelPrefix: "Gemini Neon", supportsXHigh: true)
-        case "carbon", "gemini-carbon", "gemini-4-carbon":
-            return carbonFamily
-        case "helium", "gemini-helium", "gemini-4-helium":
-            return FamilyDescriptor(idPrefix: "gemini-helium", labelPrefix: "Gemini Helium", supportsXHigh: true)
-        case "hydrogen", "gemini-hydrogen", "gemini-4-hydrogen", "flash":
-            return FamilyDescriptor(idPrefix: "gemini-4-hydrogen", labelPrefix: "Gemini Hydrogen", supportsXHigh: true)
-        case "argon", "gemini-argon", "gemini-4-argon":
-            return FamilyDescriptor(idPrefix: "gemini-4-argon", labelPrefix: "Gemini Argon", supportsXHigh: true)
-        case "opus", "claude-opus", "opus-5-5", "claude-opus-5-5":
-            return FamilyDescriptor(idPrefix: "claude-opus-5-5", labelPrefix: "Claude Opus 5.5", supportsXHigh: false)
-        case "sonnet", "claude-sonnet", "sonnet-5-5", "claude-sonnet-5-5":
-            return FamilyDescriptor(idPrefix: "claude-sonnet-5-5", labelPrefix: "Claude Sonnet 5.5", supportsXHigh: false)
-        default:
-            return nil
+        case "neon", "gemini-neon", "gemini-4-neon": return FamilyDescriptor(idPrefix: "gemini-4-neon", labelPrefix: "Gemini Neon", supportsXHigh: true)
+        case "carbon", "gemini-carbon", "gemini-4-carbon": return carbonFamily
+        case "helium", "gemini-helium", "gemini-4-helium": return FamilyDescriptor(idPrefix: "gemini-helium", labelPrefix: "Gemini Helium", supportsXHigh: true)
+        case "hydrogen", "gemini-hydrogen", "gemini-4-hydrogen", "flash": return FamilyDescriptor(idPrefix: "gemini-4-hydrogen", labelPrefix: "Gemini Hydrogen", supportsXHigh: true)
+        case "argon", "gemini-argon", "gemini-4-argon": return FamilyDescriptor(idPrefix: "gemini-4-argon", labelPrefix: "Gemini Argon", supportsXHigh: true)
+        case "opus", "claude-opus", "opus-5-5", "claude-opus-5-5": return FamilyDescriptor(idPrefix: "claude-opus-5-5", labelPrefix: "Claude Opus 5.5", supportsXHigh: false)
+        case "sonnet", "claude-sonnet", "sonnet-5-5", "claude-sonnet-5-5": return FamilyDescriptor(idPrefix: "claude-sonnet-5-5", labelPrefix: "Claude Sonnet 5.5", supportsXHigh: false)
+        default: return nil
         }
+    }
+
+    public static func isValidThinkingLevelInput(_ raw: String?) -> Bool {
+        guard let raw else { return false }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !trimmed.isEmpty && (isInheritKeyword(trimmed) || parseThinkingLevel(trimmed) != nil)
     }
 
     public static func isInheritKeyword(_ raw: String?) -> Bool {
@@ -133,7 +121,7 @@ public enum ModelSpecResolver {
 
         if isInheritKeyword(rawModel) {
             if let inheritedRaw = loadParentSpec(), !isInheritKeyword(inheritedRaw) {
-                let res = resolveConcrete(spec: inheritedRaw, explicitLevel: explicitLevel, fallbackLevel: fallbackThinkingLevel, overrideSingle: explicitLevel != nil)
+                let res = resolveConcrete(spec: inheritedRaw, explicitLevel: explicitLevel, fallbackLevel: fallbackThinkingLevel, overrideSingle: explicitLevel != nil, overrideDual: explicitLevel != nil)
                 return ResolvedModelSpec(model: res.model, desktopModelId: res.desktopModelId, thinkingLevel: res.thinkingLevel, modelLabel: validCustomLabel ?? res.modelLabel, inheritedFromParent: true)
             }
             let lv = carbonFamily.clamp(explicitLevel ?? fallbackThinkingLevel)
@@ -196,14 +184,14 @@ public enum ModelSpecResolver {
         return "\(l.isEmpty ? m : l) (thinking: \(t.isEmpty ? "default" : t))"
     }
 
-    private static func resolveConcrete(spec: String, explicitLevel: ThinkingLevel?, fallbackLevel: ThinkingLevel, overrideSingle: Bool) -> ResolvedModelSpec {
+    private static func resolveConcrete(spec: String, explicitLevel: ThinkingLevel?, fallbackLevel: ThinkingLevel, overrideSingle: Bool, overrideDual: Bool = false) -> ResolvedModelSpec {
         let trimmed = spec.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.lowercased().hasPrefix("orchestrator:") {
             let body = String(trimmed.dropFirst("orchestrator:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
             if body.contains("+") {
                 let parts = body.split(separator: "+", maxSplits: 1, omittingEmptySubsequences: false)
-                let p = resolveSingle(String(parts[0]), explicit: explicitLevel, fallback: fallbackLevel, override: false)
-                let e = resolveSingle(String(parts[1]), explicit: explicitLevel, fallback: fallbackLevel, override: false)
+                let p = resolveSingle(String(parts[0]), explicit: explicitLevel, fallback: fallbackLevel, override: overrideDual)
+                let e = resolveSingle(String(parts[1]), explicit: explicitLevel, fallback: fallbackLevel, override: overrideDual)
                 let combined = "orchestrator:\(p.id)+\(e.id)"
                 let lv = (p.level == e.level) ? p.level.rawValue : "\(p.level.rawValue)+\(e.level.rawValue)"
                 return ResolvedModelSpec(model: combined, desktopModelId: desktopId(forNormalizedModel: combined), thinkingLevel: lv, modelLabel: "Orchestrator (\(p.label) + \(e.label))")

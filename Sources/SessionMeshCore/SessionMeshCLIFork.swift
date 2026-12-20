@@ -37,9 +37,10 @@ extension SessionMeshCLI {
             if let ml = flags.values["model-label"] { req.modelLabel = ml }
         } else {
             let ws = flags.values["workspace"] ?? cwd
+            let envParent = env["ANTIGRAVITY_CONVERSATION_ID"]?.trimmingCharacters(in: .whitespacesAndNewlines)
             req = ForkFixRequest(
                 workspacePath: ws,
-                parentConversationId: flags.values["cid"],
+                parentConversationId: flags.values["cid"] ?? ((envParent?.isEmpty == false) ? envParent : nil),
                 title: flags.values["title"],
                 goal: flags.values["goal"],
                 note: flags.values["note"],
